@@ -84,7 +84,7 @@ jobs:
           path: unit-tests.log
       - name: Security and Admin race tests
         working-directory: server
-        run: go test -race -count=1 -p 1 -parallel 1 ./foundation/cache/... ./foundation/secureenvelope/... ./platform/identity/... ./platform/authn/... ./platform/authz/... ./platform/admin/... ./platform/realtime/...
+        run: go test -race -count=1 -p 1 -parallel 1 ./foundation/cache/... ./foundation/database/... ./foundation/httpmiddleware/... ./foundation/observability/... ./foundation/secureenvelope/... ./platform/identity/... ./platform/authn/... ./platform/authz/... ./platform/admin/... ./platform/realtime/...
       - name: Build
         run: make build
       - name: Validate local Compose

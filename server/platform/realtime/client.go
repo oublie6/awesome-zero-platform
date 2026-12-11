@@ -138,7 +138,10 @@ func (c *client) readPump() {
 			continue
 		}
 		c.hub.metrics.MessageReceived()
-		c.hub.handle(c.ctx, c, envelope)
+		// Use a short-lived span, independent of the completed upgrade request.
+		withMessageTrace(c.ctx, func(ctx context.Context) {
+			c.hub.handle(ctx, c, envelope)
+		})
 	}
 }
 

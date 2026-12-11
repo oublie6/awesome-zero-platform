@@ -8,6 +8,7 @@ import (
 
 	"github.com/oublie6/awesome-zero-platform/server/foundation/requestid"
 	"github.com/zeromicro/go-zero/core/logx"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 type AccessLogRecord struct {
@@ -16,6 +17,8 @@ type AccessLogRecord struct {
 	Path          string        `json:"path"`
 	StatusCode    int           `json:"statusCode"`
 	Elapsed       time.Duration `json:"elapsed"`
+	DurationMs    int64         `json:"durationMs"`
+	Module        string        `json:"module"`
 	ClientAddress string        `json:"clientAddress"`
 }
 
@@ -71,16 +74,27 @@ func AccessLog() func(http.Handler) http.Handler {
 				writer.statusCode = http.StatusOK
 			}
 
+			elapsed := time.Since(started)
 			record := AccessLogRecord{
 				RequestID:     requestid.FromContext(r.Context()),
 				Method:        r.Method,
 				Path:          r.URL.Path,
 				StatusCode:    writer.statusCode,
-				Elapsed:       time.Since(started),
+				Elapsed:       elapsed,
+				DurationMs:    elapsed.Milliseconds(),
+				Module:        "platform",
 				ClientAddress: clientAddress(r),
 			}
 
-			logx.WithContext(r.Context()).Infow("http access",
+			// go-zero's route TraceHandler receives a request copy, so its
+			// span context does not reach this outer middleware. It injects
+			// that context into response headers; use it for log correlation
+			// without creating another span or changing routing/404 behavior.
+			logCtx := (propagation.TraceContext{}).Extract(r.Context(), propagation.HeaderCarrier(w.Header()))
+			logx.WithContext(logCtx).Infow("http access",
+				logx.Field("eventAction", "http.access"),
+				logx.Field("module", record.Module),
+				logx.Field("durationMs", record.DurationMs),
 				logx.Field("requestId", record.RequestID),
 				logx.Field("method", record.Method),
 				logx.Field("path", record.Path),
@@ -100,3 +114,4 @@ func clientAddress(r *http.Request) string {
 
 	return host
 }
+

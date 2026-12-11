@@ -129,6 +129,13 @@ func New(configFile string) (*App, error) {
 		_ = mysqlResource.Close()
 	}
 
+	if metrics != nil {
+		if err := metrics.RegisterRedisPool(redisClient.Client()); err != nil {
+			closeResources()
+			return nil, fmt.Errorf("register Redis pool metrics: %w", err)
+		}
+	}
+
 	checker := readiness.New(cfg.Readiness.Timeout,
 		namedProbe{name: "mysql", handle: mysqlResource},
 		namedProbe{name: "redis", handle: redisClient},

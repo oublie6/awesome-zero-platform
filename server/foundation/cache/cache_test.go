@@ -45,3 +45,16 @@ func TestCloseIdempotent(t *testing.T) {
 		t.Fatalf("close calls = %d, want 1", calls)
 	}
 }
+
+func TestModelCacheRejectsNonZeroDB(t *testing.T) {
+	cfg := Config{Addr: "127.0.0.1:6379", DB: 1}
+	cfg.Model.Enabled = true
+	cfg.Prepare()
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("enabled go-zero model cache must not silently use DB 0")
+	}
+	cfg.Model.Enabled = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("native Redis with a nonzero DB remains valid: %v", err)
+	}
+}

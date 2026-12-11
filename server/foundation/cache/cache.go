@@ -9,6 +9,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/logging"
+	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 type Handle interface {
@@ -53,6 +54,8 @@ type StartupError struct {
 
 func init() {
 	logging.Disable()
+	// Slow command logging may contain secrets; use duration metrics instead.
+	zeroredis.SetSlowThreshold(24 * time.Hour)
 }
 
 func (e *StartupError) Error() string {
@@ -126,6 +129,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("redis.readinessTimeout must be greater than 0")
 	}
 	if c.Model.Enabled {
+		if c.DB != 0 {
+			return fmt.Errorf("redis.db must be 0 when go-zero model cache is enabled")
+		}
 		if strings.Trim(strings.TrimSpace(c.Model.KeyPrefix), ":") == "" {
 			return fmt.Errorf("redis.model.keyPrefix must not be empty when model caching is enabled")
 		}

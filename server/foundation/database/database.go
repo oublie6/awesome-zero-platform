@@ -11,6 +11,9 @@ import (
 	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
+	"github.com/zeromicro/go-zero/core/stores/sqlx"
+	zerotrace "github.com/zeromicro/go-zero/core/trace"
+	"go.opentelemetry.io/otel/codes"
 )
 
 type Handle interface {
@@ -39,6 +42,7 @@ type Config struct {
 
 type Resource struct {
 	db        *sql.DB
+	sqlConn   sqlx.SqlConn
 	closeFn   func() error
 	pingFn    func(context.Context) error
 	beginTxFn func(context.Context, *sql.TxOptions) (*sql.Tx, error)
@@ -54,6 +58,9 @@ type StartupError struct {
 
 func init() {
 	_ = mysql.SetLogger(&mysql.NopLogger{})
+	// go-zero sqlx otherwise logs bound SQL arguments, including password hashes
+	// and private business payloads. Keep OpenTelemetry spans, not statement text.
+	sqlx.DisableLog()
 }
 
 func (e *StartupError) Error() string {
@@ -188,6 +195,7 @@ func Open(ctx context.Context, cfg Config) (Handle, error) {
 
 	resource := &Resource{
 		db:      db,
+		sqlConn: WrapSqlConn(db),
 		closeFn: db.Close,
 		pingFn: func(ctx context.Context) error {
 			return db.PingContext(ctx)
@@ -206,6 +214,34 @@ func Open(ctx context.Context, cfg Config) (Handle, error) {
 	}
 
 	return resource, nil
+}
+
+// SqlConn returns the go-zero SQL access path over the same configured pool.
+// Do not close the underlying RawDB through the sqlx wrapper.
+// WrapSqlConn ensures standard go-zero SQL tracing and connection reuse, while
+// treating expected MySQL constraint conflicts as business errors rather than
+// outages that should trip the shared sqlx circuit breaker.
+func WrapSqlConn(db *sql.DB) sqlx.SqlConn {
+	if db == nil {
+		return nil
+	}
+	return sqlx.NewSqlConnFromDB(db, sqlx.WithAcceptable(func(err error) bool {
+		var driverErr *mysql.MySQLError
+		if errors.As(err, &driverErr) {
+			switch driverErr.Number {
+			case 1062, 1451, 1452:
+				return true
+			}
+		}
+		return false
+	}))
+}
+
+func (r *Resource) SqlConn() sqlx.SqlConn {
+	if r == nil {
+		return nil
+	}
+	return r.sqlConn
 }
 
 func (r *Resource) DB() *sql.DB {
@@ -243,33 +279,62 @@ func (r *Resource) WithinTransaction(ctx context.Context, fn func(context.Contex
 		return errors.New("mysql resource is not initialized")
 	}
 
-	tx, err := r.beginTxFn(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
+	return TraceTransaction(ctx, func(ctx context.Context) (err error) {
+		tx, err := r.beginTxFn(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin transaction: %w", err)
+		}
 
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if rollbackErr := rollback(ctx, tx); rollbackErr != nil {
+					panic(fmt.Errorf("rollback transaction after panic: %w", rollbackErr))
+				}
+				panic(recovered)
+			}
+
+			if err != nil {
+				if rollbackErr := rollback(ctx, tx); rollbackErr != nil {
+					err = errors.Join(err, rollbackErr)
+				}
+				return
+			}
+
+			if commitErr := tx.Commit(); commitErr != nil {
+				err = fmt.Errorf("commit transaction: %w", commitErr)
+			}
+		}()
+
+		err = fn(ctx, tx)
+		return err
+	})
+}
+
+// TraceTransaction instruments native transactions retained by infrastructure
+// adapters for exact cursor/locking/commit semantics. The callback must include
+// begin and deferred commit/rollback; it owns the transaction and its errors.
+// No SQL text or arguments are attached. Individual raw statements are not
+// represented as SQL child spans by this boundary instrumentation.
+func TraceTransaction(ctx context.Context, fn func(context.Context) error) (err error) {
+	// End after the adapter callback has completed its transaction cleanup.
+	ctx, span := zerotrace.TracerFromContext(ctx).Start(ctx, "sql.transaction")
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if rollbackErr := rollback(ctx, tx); rollbackErr != nil {
-				panic(fmt.Errorf("rollback transaction after panic: %w", rollbackErr))
-			}
+			span.SetStatus(codes.Error, "transaction panicked")
+			span.End()
 			panic(recovered)
 		}
-
 		if err != nil {
-			if rollbackErr := rollback(ctx, tx); rollbackErr != nil {
-				err = errors.Join(err, rollbackErr)
-			}
-			return
+			span.SetStatus(codes.Error, "transaction failed")
+			// Adapter callbacks can return errors containing private business
+			// payloads. Preserve the original error for callers, but keep the
+			// generic infrastructure span free of arbitrary error text.
+			span.RecordError(errors.New("transaction failed"))
 		}
-
-		if commitErr := tx.Commit(); commitErr != nil {
-			err = fmt.Errorf("commit transaction: %w", commitErr)
-		}
+		span.End()
 	}()
 
-	err = fn(ctx, tx)
-	return err
+	return fn(ctx)
 }
 
 func rollback(ctx context.Context, tx *sql.Tx) error {

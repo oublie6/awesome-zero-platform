@@ -4,7 +4,7 @@
 - State: in_progress
 - Started: 2026-12-11
 - Completed:
-- Blockers: Local Git/DNS and Go 1.25.8 unavailable; user-authorized immutable GitHub API candidate + CI alternative. CI and independent acceptance not yet recorded.
+- Blockers: Local Git/DNS and Go 1.25.8 unavailable; user-authorized immutable GitHub API candidate + CI alternative. Initial baseline CI succeeded; migration candidate and independent acceptance pending.
 
 ## Goal
 Establish the standalone platform-core branch without game code or game deployment dependencies; selectively bring forward verified platform improvements before named resources and Nacos. Parent: 7796e86faf89e0f919e359cb142fab06dfaa598c. Main is read-only for migration research.
@@ -33,9 +33,10 @@ Establish the standalone platform-core branch without game code or game deployme
 - Codex independently accepts candidate; report evidence and unresolved gaps.
 
 ## Working State
-- Initial checkpoint: remove skeleton, adapt docs and CI, add executable standalone boundary check, archive Goal 0019 unchanged.
-- Remaining: common capability migration, CI evidence and independent acceptance.
-- Verification: static inspection only; candidate pending CI.
+- Initial checkpoint d0f3eac: standalone boundary and all CI jobs passed (run 48756776842; ci/full success).
+- Migration candidate: go-zero SQL wrappers over existing DB pool, identity/Admin nontransactional SQL call paths, transaction tracing, Redis cache DB guard and slow log protection, bounded HTTP metric labels, native Redis pool metrics, access log fields and route trace correlation, WebSocket message spans. Existing account schema, authentication and transaction contracts preserved. Do not interpret this candidate as CI-qualified until its own CI passes.
+- Remaining: complete Redis native/managed integration without breaking nonzero DB or pool ownership, Casbin SQL/Redis migration, HTTP DSL/middleware, account linking and session revocation, Kubernetes observability and independent acceptance.
+- Verification: previous checkpoint CI success; current migration candidate static review only, CI pending.
 
 ## Completion Report
 Not complete.
