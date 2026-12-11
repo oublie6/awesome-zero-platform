@@ -2,7 +2,8 @@ module github.com/oublie6/awesome-zero-platform/server
 
 go 1.25.8
 
-require (	github.com/DATA-DOG/go-sqlmock v1.5.2
+require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/casbin/casbin/v2 v2.135.0
 	github.com/cloudflare/circl v1.6.4
 	github.com/go-sql-driver/mysql v1.10.0
