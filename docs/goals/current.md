@@ -1,61 +1,41 @@
-# Goal 0019: Secure Envelope and Cocos Client Foundation
+# Goal PC-0001: Standalone platform baseline
 
 ## Status
-
-- State: completed
-- Started: 2026-07-27
-- Completed: 2026-07-27
-- Blockers: None.
+- State: in_progress
+- Started: 2026-12-11
+- Completed:
+- Blockers: Local Git/DNS and Go 1.25.8 unavailable; user-authorized immutable GitHub API candidate + CI alternative. CI and independent acceptance not yet recorded.
 
 ## Goal
-
-Create the first reusable client-to-server secure-envelope capability and the minimum code-first Cocos Creator client skeleton before implementing Fair Doudizhu business logic.
-
-## Scope
-
-ChatGPT owned the architecture, implementation, tests, failure fixes, CI integration, commits, and pushes.
-
-Delivered:
-
-1. A versioned HPKE protocol document using X25519, HKDF-SHA256, and AES-256-GCM in RFC 9180 Base mode.
-2. A reusable Go server opener under `server/foundation/secureenvelope`.
-3. A reusable TypeScript client sealer under `clients/packages/secure-envelope`.
-4. A secure asynchronous-random adapter suitable for `wx.getRandomValues` without a `Math.random` fallback.
-5. A cross-language TypeScript-seal to Go-open CI test.
-6. A minimal code-first Cocos Creator 3.8 LTS project skeleton under `clients/fair-doudizhu-cocos`.
-
-Rooms, card rules, game state, fairness Commit-Reveal orchestration, public-key HTTP endpoints, signed key manifests, database envelope encryption, and production key management remain outside this goal.
+Establish the standalone platform-core branch without game code or game deployment dependencies; selectively bring forward verified platform improvements before named resources and Nacos. Parent: 7796e86faf89e0f919e359cb142fab06dfaa598c. Main is read-only for migration research.
 
 ## References
+- AGENTS.md
+- docs/architecture/overview.md
+- docs/architecture/secure-envelope-v1.md
+- GitHub issue #20 (named clients and baseline)
+- GitHub issue #19 (Nacos integration; subsequent phase)
 
-- `AGENTS.md`
-- `docs/architecture/secure-envelope-v1.md`
-- RFC 9180
+## Deliverables
+1. Remove product-specific Cocos skeleton and CI dependency; preserve shared Go/TypeScript HPKE, Admin, identity, authorization and realtime capabilities.
+2. Branch CI with the existing full gates and new standalone boundary check; preserve Goal 0019 historical report.
+3. Selectively migrate go-zero SQL/Redis integration and credential redaction, REST DSL/middleware and realtime tracing, unified AccountID and third-party linking with safety fixes, Kubernetes ELK/Prometheus/Grafana/Jaeger persistence. Review dependencies and test each increment. Do not copy game code or tables.
+4. Verify standalone deployment with real MySQL/Redis and no game credentials, source or data. No deployment into the game environment.
 
-## Acceptance Results
+## Constraints
+- No main changes, force push, wholesale merge or game-specific feature.
+- Existing MySQL contracts remain; named clients and Nacos follow once this baseline passes. See #20 for full later scope.
+- ChatGPT develops and fixes; Codex accepts only after candidate CI success.
 
-- Go accepts only the fixed v1 protocol and suite, enforces metadata and plaintext limits, selects keys by key ID, clears temporary private-key copies, and collapses cryptographic failures.
-- TypeScript validates raw X25519 public keys, emits the exact v1 JSON shape, uses canonical unpadded base64url, enforces limits, and supports Web Crypto or prefetched asynchronous secure entropy.
-- No implementation path uses `Math.random` or fairness contribution bytes as encryption-key material.
-- TypeScript package build and unit tests passed.
-- Go unit and race tests passed, including tampered AAD, ciphertext, and encapsulated-key rejection.
-- A TypeScript-generated HPKE envelope was successfully opened by the Go implementation in CI.
-- The Cocos skeleton targets Creator 3.8.8, is code-first, isolates WeChat entropy access, and contains no product business logic.
-- Existing Admin Web, MySQL/Redis integration, production Compose, HTTPS, and authenticated browser-mode WSS verification remained green.
+## Acceptance Criteria
+- Standalone boundary check, goctl generation parity, go mod tidy parity, formatting, unit/race/build, Admin build, HPKE interoperability, real dependency integration, production runtime and applicable Kubernetes rendering all pass on exact candidate.
+- Migrated common capabilities have evidence, including SQL/Redis tracing and redaction, identity binding security, HTTP/WSS, and observability persistence. No unqualified migration claims.
+- Codex independently accepts candidate; report evidence and unresolved gaps.
 
-## Verification Evidence
-
-- Baseline main: `e7272658a93d9387167569a5ae3dfa4124044f92`.
-- Baseline CI: run `30265067913`, `ci/full: success`.
-- Foundation implementation commit: `4fba26f9dda542950dd97788b94370b6bf215670`.
-- Secure-envelope CI integration commit: `076d4b3cb6527c075975d7c421cb722cdce55a08`.
-- Verified implementation merge on `main`: `c23b413c27c5616d1702f6236ee4026f5722d3af`.
-- Pull-request CI run `30287493380`: `unit`, `secure_envelope`, `admin_web`, and `integration` all succeeded.
-- Dedicated runtime run `30288017127`: production Compose, HTTPS, and authenticated WSS acceptance succeeded.
-- The linked GitHub App merge did not emit a `push` workflow run or a new `ci/full` commit status, so the same acceptance coverage was executed as the successful PR jobs and dedicated runtime job above rather than represented by one combined status.
+## Working State
+- Initial checkpoint: remove skeleton, adapt docs and CI, add executable standalone boundary check, archive Goal 0019 unchanged.
+- Remaining: common capability migration, CI evidence and independent acceptance.
+- Verification: static inspection only; candidate pending CI.
 
 ## Completion Report
-
-Goal 0019 is complete. The reusable client and server secure-envelope modules, protocol documentation, interoperability verification, CI coverage, and code-first Cocos skeleton are committed and merged to `main`.
-
-Cocos Creator editor import/preview and real WeChat-device validation were not run because this execution environment has neither Cocos Creator nor a WeChat host. The repository records this limitation explicitly; it does not affect the cryptographic module or cross-language acceptance results.
+Not complete.

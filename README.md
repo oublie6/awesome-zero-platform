@@ -1,6 +1,6 @@
 # Awesome Zero Platform
 
-A modular Go application platform built on go-zero, designed for reusable server foundations and multiple client applications.
+A modular Go application platform built on go-zero. This branch is the standalone reusable platform, independent of concrete business products.
 
 ## Current foundation
 
@@ -15,11 +15,10 @@ The platform currently provides:
 - a Vue 3 Admin control plane with standard and backend-engineer views over the same APIs;
 - an authenticated realtime WebSocket foundation with bounded queues and graceful shutdown;
 - a reusable RFC 9180 HPKE secure-envelope opener for Go and matching engine-independent TypeScript sealer;
-- a code-first Cocos Creator 3.8 LTS client skeleton for the future Fair Doudizhu product;
 - Prometheus-compatible HTTP and process metrics;
 - local and production Compose, non-root API and Admin web images, Kubernetes baselines, and GitHub Actions CI.
 
-Fair Doudizhu rooms, rules, gameplay, Commit-Reveal orchestration, production key publication, and other product-specific business capabilities remain deliberately deferred.
+Concrete product modules are intentionally excluded from platform-core. Named resources and Nacos are planned; see issues #20 and #19.
 
 ## Project layout
 
@@ -28,7 +27,6 @@ Fair Doudizhu rooms, rules, gameplay, Commit-Reveal orchestration, production ke
 - `server/platform/` — reusable identity, authentication, authorization, Admin, and realtime capabilities
 - `clients/admin-web/` — Vue 3 platform administration client
 - `clients/packages/` — engine-independent reusable client packages
-- `clients/fair-doudizhu-cocos/` — code-first Cocos Creator client composition root
 - `deploy/` — local, container, production Compose, and Kubernetes assets
 - `docs/` — architecture, API, operations, requirements, and goal documentation
 - `scripts/` — project automation scripts

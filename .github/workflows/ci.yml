@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [platform-core]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +23,8 @@ jobs:
         with:
           go-version: 1.25.8
           cache-dependency-path: server/go.sum
+      - name: Check standalone platform boundary
+        run: bash scripts/check-platform-boundary.sh
       - name: Install goctl
         run: go install github.com/zeromicro/go-zero/tools/goctl@v1.10.1
       - name: Verify module files
@@ -130,13 +132,8 @@ jobs:
         env:
           SECURE_ENVELOPE_INTEROP_VECTOR: ${{ runner.temp }}/secure-envelope-vector.json
         run: go test -count=1 -p 1 -parallel 1 ./foundation/secureenvelope
-      - name: Verify Cocos skeleton policy
-        run: |
-          test -f clients/fair-doudizhu-cocos/package.json
-          test -f clients/fair-doudizhu-cocos/assets/scripts/bootstrap/GameBootstrap.ts
-          ! grep -R --line-number --fixed-strings 'Math.random' \
-            clients/packages/secure-envelope/src \
-            clients/fair-doudizhu-cocos/assets/scripts
+      - name: Verify secure randomness policy
+        run: '! grep -R --line-number --fixed-strings "Math.random" clients/packages/secure-envelope/src'
 
   admin_web:
     runs-on: ubuntu-latest
@@ -207,7 +204,7 @@ jobs:
         run: make deps-down
 
   runtime:
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/platform-core'
     needs: [unit, secure_envelope, admin_web, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -229,7 +226,7 @@ jobs:
           path: runtime-acceptance.log
 
   report:
-    if: always() && github.event_name == 'push'
+    if: always() && github.ref == 'refs/heads/platform-core'
     needs: [unit, secure_envelope, admin_web, integration, runtime]
     runs-on: ubuntu-latest
     steps:

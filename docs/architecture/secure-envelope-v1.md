@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`secure-envelope-v1` is a reusable client-to-server confidentiality envelope. Its first consumer will be Fair Doudizhu fairness reveals, but the protocol contains no card-game semantics.
+`secure-envelope-v1` is a reusable client-to-server confidentiality envelope. The protocol contains no concrete business semantics.
 
 It is defense in depth on top of HTTPS/WSS. It does not replace transport security, authentication, authorization, replay protection, state-machine validation, command idempotency, or database encryption.
 
@@ -51,11 +51,11 @@ Algorithms are not client-negotiated. Unsupported versions or suite strings are 
 
 ## AAD ownership
 
-The foundation module treats AAD as opaque bytes. Each business protocol must define one canonical encoder and bind all replay-sensitive context. The Fair Doudizhu reveal AAD is expected to include at least:
+The foundation module treats AAD as opaque bytes. Each business protocol must define one canonical encoder and bind all replay-sensitive context. A consuming application should bind its relevant identifiers and replay controls, for example:
 
 ```text
-protocolVersion, keyId, gameId, handId, seat, accountId,
-commandId, clientSeq, expectedGameVersion, clientCommit, expiresAt
+protocolVersion, keyId, resourceId, accountId,
+requestId, sequence, expectedVersion, expiresAt
 ```
 
 Changing one AAD byte must make decryption fail.

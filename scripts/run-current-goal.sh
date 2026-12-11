@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start a fresh Codex session for the active repository goal.
+# Start an independent acceptance session for a CI-passing candidate.
 set -euo pipefail
 
 if ROOT_DIR=$(git rev-parse --show-toplevel 2>/dev/null); then
@@ -10,6 +10,12 @@ else
 fi
 
 cd "${ROOT_DIR}"
+
+CANDIDATE="${1:-}"
+if [[ ! "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Usage: $0 <CI-passing 40-character candidate SHA>" >&2
+  exit 1
+fi
 
 if [[ ! -f AGENTS.md ]]; then
   echo "Error: AGENTS.md not found." >&2
@@ -59,8 +65,8 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 CURRENT_BRANCH=$(git branch --show-current)
-if [[ -z "${CURRENT_BRANCH}" ]]; then
-  echo "Error: detached HEAD is not supported for goal execution." >&2
+if [[ "${CURRENT_BRANCH}" != "platform-core" ]]; then
+  echo "Error: switch to platform-core before independent acceptance." >&2
   exit 1
 fi
 
@@ -70,21 +76,24 @@ if ! git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>
 fi
 
 echo "==> Synchronizing ${CURRENT_BRANCH} with its upstream"
-git pull --ff-only
+git pull --ff-only origin platform-core
+if [[ "$(git rev-parse HEAD)" != "$CANDIDATE" ]]; then
+  echo "Error: candidate does not match synchronized HEAD." >&2
+  exit 1
+fi
+if ! command -v gh >/dev/null 2>&1; then
+  echo "Error: gh is required to verify candidate CI status." >&2
+  exit 1
+fi
+CI_STATE=$(gh api "repos/oublie6/awesome-zero-platform/commits/$CANDIDATE/status" --jq '[.statuses[] | select(.context == "ci/full")][0].state // "missing"')
+if [[ "$CI_STATE" != "success" ]]; then
+  echo "Error: exact candidate ci/full is not successful: $CI_STATE" >&2
+  exit 1
+fi
 
-PROMPT=$(cat <<'EOF'
-Read AGENTS.md and docs/goals/current.md completely before doing anything.
-Treat them as authoritative repository instructions.
-Confirm the repository is synchronized and clean before editing.
-Read only the architecture, requirement, and decision documents explicitly referenced by the current goal, plus source files required to implement and verify it.
-Do not load archived goals unless the current goal explicitly requires historical investigation.
-Do not expand or reinterpret the goal, deliverables, constraints, or acceptance criteria.
-Use subagents only for independent work and do not allow multiple agents to modify the same files concurrently.
-Complete the current goal, run every acceptance check, and update only the permitted status, working-state, and completion-report sections.
-Inspect the final diff, commit all goal-related changes, and push the current branch to its configured upstream without force pushing.
-If synchronization, commit, or push cannot be completed safely, stop and document the exact blocker while preserving the local work.
+PROMPT=$(cat <<EOF
+Read AGENTS.md and docs/goals/current.md. Independently accept exact candidate ${CANDIDATE} on platform-core, whose ci/full is successful. This is acceptance, not development. Review the integrated changes and execute the documented acceptance checks, recording exact commands, results, evidence and defects. Do not edit production code, tests, goal status or branch refs. Do not commit or push. Report findings to ChatGPT; stop if the candidate changes.
 EOF
 )
 
-exec env TERM=screen-256color COLORTERM=truecolor \
-  codex --dangerously-bypass-approvals-and-sandbox "${PROMPT}"
+exec env TERM=screen-256color COLORTERM=truecolor codex "${PROMPT}"
