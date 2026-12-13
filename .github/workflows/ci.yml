@@ -231,9 +231,16 @@ jobs:
         working-directory: server
         env:
           PC_EXTERNAL_TESTS: "1"
-          PC_PG_DSN: postgres://pc_test:pc-ci-only-password@127.0.0.1:15432/pc_test?sslmode=disable
-          PC_KAFKA_BROKER: 127.0.0.1:19092
-        run: go test -count=1 -p 1 -parallel 1 -timeout 4m -run '^TestExternal.*Real    if: github.ref == 'refs/heads/platform-core'
+          PC_PG_DSN: "postgres://pc_test:pc-ci-only-password@127.0.0.1:15432/pc_test?sslmode=disable"
+          PC_KAFKA_BROKER: "127.0.0.1:19092"
+        run: |
+          go test -count=1 -p 1 -parallel 1 -timeout 4m -run '^TestExternal.*Real$' ./foundation/database ./foundation/kafka ./foundation/nacos
+      - name: Stop disposable services
+        if: always()
+        run: docker compose -f deploy/integration-external/compose.yml down -v --remove-orphans
+
+  runtime:
+    if: github.ref == 'refs/heads/platform-core'
     needs: [unit, secure_envelope, admin_web, integration, external_integration]
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -280,61 +287,6 @@ jobs:
               context: 'ci/full',
               description: success
                 ? 'Go, Admin, MySQL/Redis, PostgreSQL/Kafka/Nacos and runtime passed'
-                : `Verification failed: ${JSON.stringify(results)}`.slice(0, 140),
-              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-            });
- ./foundation/database ./foundation/kafka ./foundation/nacos
-      - name: Stop disposable services
-        if: always()
-        run: docker compose -f deploy/integration-external/compose.yml down -v --remove-orphans
-
-  runtime:
-    if: github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration]
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - name: Production Compose runtime acceptance
-        id: runtime-acceptance
-        run: |
-          set +e
-          bash scripts/ci-runtime-acceptance.sh > runtime-acceptance.log 2>&1
-          status=$?
-          tail -n 200 runtime-acceptance.log
-          exit $status
-      - name: Upload runtime acceptance failure log
-        if: failure() && steps.runtime-acceptance.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: runtime-acceptance-failure-log
-          path: runtime-acceptance.log
-
-  report:
-    if: always() && github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration, runtime]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish full verification status
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const results = {
-              unit: '${{ needs.unit.result }}',
-              secureEnvelope: '${{ needs.secure_envelope.result }}',
-              adminWeb: '${{ needs.admin_web.result }}',
-              integration: '${{ needs.integration.result }}',
-              runtime: '${{ needs.runtime.result }}'
-            };
-            const success = Object.values(results).every(result => result === 'success');
-            await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: context.sha,
-              state: success ? 'success' : 'failure',
-              context: 'ci/full',
-              description: success
-                ? 'Go, secure envelope, Vue, MySQL 5.7, WSS, HTTPS and runtime passed'
                 : `Verification failed: ${JSON.stringify(results)}`.slice(0, 140),
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             });
