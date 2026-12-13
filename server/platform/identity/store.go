@@ -9,6 +9,7 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 	foundationcache "github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	foundationdb "github.com/oublie6/awesome-zero-platform/server/foundation/database"
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
 )
 
@@ -122,8 +123,8 @@ func (s *MySQLStore) InsertAccountTx(ctx context.Context, tx *sql.Tx, record acc
 
 func (s *MySQLStore) GetAccountByID(ctx context.Context, accountID string) (Account, error) {
 	var account Account
-	err := s.takeAccount(ctx, &account, s.accountIDKey(accountID), func() (Account, error) {
-		return s.GetAccountByIDFresh(ctx, accountID)
+	err := s.takeAccount(ctx, &account, s.accountIDKey(accountID), func(loadCtx context.Context) (Account, error) {
+		return s.GetAccountByIDFresh(loadCtx, accountID)
 	})
 	return account, err
 }
@@ -147,8 +148,8 @@ func (s *MySQLStore) GetAccountByIDTx(ctx context.Context, tx *sql.Tx, accountID
 
 func (s *MySQLStore) GetAccountByUsername(ctx context.Context, usernameKey string) (Account, error) {
 	var account Account
-	err := s.takeAccount(ctx, &account, s.usernameKey(usernameKey), func() (Account, error) {
-		return s.GetAccountByUsernameFresh(ctx, usernameKey)
+	err := s.takeAccount(ctx, &account, s.usernameKey(usernameKey), func(loadCtx context.Context) (Account, error) {
+		return s.GetAccountByUsernameFresh(loadCtx, usernameKey)
 	})
 	return account, err
 }
@@ -163,8 +164,8 @@ func (s *MySQLStore) GetAccountByUsernameFresh(ctx context.Context, usernameKey 
 
 func (s *MySQLStore) GetAccountByEmail(ctx context.Context, emailKey string) (Account, error) {
 	var account Account
-	err := s.takeAccount(ctx, &account, s.emailKey(emailKey), func() (Account, error) {
-		return s.GetAccountByEmailFresh(ctx, emailKey)
+	err := s.takeAccount(ctx, &account, s.emailKey(emailKey), func(loadCtx context.Context) (Account, error) {
+		return s.GetAccountByEmailFresh(loadCtx, emailKey)
 	})
 	return account, err
 }
@@ -179,8 +180,8 @@ func (s *MySQLStore) GetAccountByEmailFresh(ctx context.Context, emailKey string
 
 func (s *MySQLStore) GetAccountByPhone(ctx context.Context, phoneKey string) (Account, error) {
 	var account Account
-	err := s.takeAccount(ctx, &account, s.phoneKey(phoneKey), func() (Account, error) {
-		return s.GetAccountByPhoneFresh(ctx, phoneKey)
+	err := s.takeAccount(ctx, &account, s.phoneKey(phoneKey), func(loadCtx context.Context) (Account, error) {
+		return s.GetAccountByPhoneFresh(loadCtx, phoneKey)
 	})
 	return account, err
 }
@@ -227,7 +228,10 @@ func (s *MySQLStore) UpdateAccountProfile(ctx context.Context, record accountRec
 		return err
 	}
 
-	return s.invalidateAccounts(ctx, recordFromAccount(previous), record)
+	if err := s.invalidateAccounts(ctx, recordFromAccount(previous), record); err != nil {
+		logx.WithContext(ctx).Error("committed account profile: cache invalidation failed")
+	}
+	return nil
 }
 
 func (s *MySQLStore) UpdateAccountStatus(ctx context.Context, accountID string, status AccountStatus, updatedAt time.Time) error {
@@ -250,7 +254,10 @@ func (s *MySQLStore) UpdateAccountStatus(ctx context.Context, accountID string, 
 	next := recordFromAccount(previous)
 	next.Status = status
 	next.UpdatedAt = updatedAt.UTC()
-	return s.invalidateAccounts(ctx, recordFromAccount(previous), next)
+	if err := s.invalidateAccounts(ctx, recordFromAccount(previous), next); err != nil {
+		logx.WithContext(ctx).Error("committed account status: cache invalidation failed")
+	}
+	return nil
 }
 
 func (s *MySQLStore) InvalidateAccountCache(ctx context.Context, record accountRecord) error {
@@ -342,16 +349,16 @@ func (s *MySQLStore) UpdatePasswordCredentialTx(ctx context.Context, tx *sql.Tx,
 	return nil
 }
 
-func (s *MySQLStore) takeAccount(ctx context.Context, target *Account, key string, loader func() (Account, error)) error {
+func (s *MySQLStore) takeAccount(ctx context.Context, target *Account, key string, loader func(context.Context) (Account, error)) error {
 	if s.cache == nil {
-		account, err := loader()
+		account, err := loader(ctx)
 		if err == nil {
 			*target = account
 		}
 		return err
 	}
-	return s.cache.TakeCtx(ctx, target, key, func(value any) error {
-		account, err := loader()
+	return s.cache.TakeCtx(ctx, target, key, func(loadCtx context.Context, value any) error {
+		account, err := loader(loadCtx)
 		if err != nil {
 			return err
 		}

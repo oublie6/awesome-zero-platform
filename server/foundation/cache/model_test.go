@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -20,7 +19,7 @@ func TestDisabledModelCacheInvokesLoader(t *testing.T) {
 
 	loads := 0
 	var value string
-	err = modelCache.TakeCtx(context.Background(), &value, modelCache.Key("id", "1"), func(target any) error {
+	err = modelCache.TakeCtx(context.Background(), &value, modelCache.Key("id", "1"), func(_ context.Context, target any) error {
 		loads++
 		*target.(*string) = "database"
 		return nil
@@ -49,7 +48,7 @@ func TestModelCacheDelegatesAndDeduplicatesInvalidation(t *testing.T) {
 	}
 
 	var value string
-	if err := modelCache.TakeCtx(context.Background(), &value, key, func(target any) error {
+	if err := modelCache.TakeCtx(context.Background(), &value, key, func(_ context.Context, target any) error {
 		*target.(*string) = "loaded"
 		return nil
 	}); err != nil {
@@ -76,41 +75,15 @@ type fakeModelCache struct {
 	deleted  []string
 }
 
-func (f *fakeModelCache) Del(keys ...string) error {
-	return f.DelCtx(context.Background(), keys...)
-}
 func (f *fakeModelCache) DelCtx(_ context.Context, keys ...string) error {
 	f.deleted = append([]string(nil), keys...)
 	return nil
 }
-func (f *fakeModelCache) Get(string, any) error { return f.notFound }
-func (f *fakeModelCache) GetCtx(context.Context, string, any) error {
-	return f.notFound
-}
 func (f *fakeModelCache) IsNotFound(err error) bool { return errors.Is(err, f.notFound) }
-func (f *fakeModelCache) Set(string, any) error     { return nil }
-func (f *fakeModelCache) SetCtx(context.Context, string, any) error {
-	return nil
-}
-func (f *fakeModelCache) SetWithExpire(string, any, time.Duration) error { return nil }
-func (f *fakeModelCache) SetWithExpireCtx(context.Context, string, any, time.Duration) error {
-	return nil
-}
-func (f *fakeModelCache) Take(value any, key string, query func(any) error) error {
-	return f.TakeCtx(context.Background(), value, key, query)
-}
-func (f *fakeModelCache) TakeCtx(_ context.Context, value any, key string, query func(any) error) error {
+func (f *fakeModelCache) TakeCtx(ctx context.Context, value any, key string, query func(context.Context, any) error) error {
 	f.takeKey = key
-	return query(value)
+	return query(ctx, value)
 }
-func (f *fakeModelCache) TakeWithExpire(value any, key string, query func(any, time.Duration) error) error {
-	return f.TakeWithExpireCtx(context.Background(), value, key, query)
-}
-func (f *fakeModelCache) TakeWithExpireCtx(_ context.Context, value any, key string, query func(any, time.Duration) error) error {
-	f.takeKey = key
-	return query(value, time.Minute)
-}
-
 func TestEnabledModelCacheRequiresMatchingOwnedPool(t *testing.T) {
 	cfg := Config{Addr: "127.0.0.1:6379", Username: "cache-a", Password: "private-a"}
 	cfg.Model.Enabled = true

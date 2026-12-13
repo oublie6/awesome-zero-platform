@@ -6,7 +6,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/nacos-group/nacos-sdk-go/v2/clients/config_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	configurator "github.com/zeromicro/go-zero/core/configcenter"
 )
@@ -169,5 +171,106 @@ func TestCloseWaitsForSubscriptionInstallation(t *testing.T) {
 	}
 	if err := <-closeDone; err != nil || active.Load() {
 		t.Fatal("subscription remained installed")
+	}
+}
+
+func TestValidatorCanCloseSubscription(t *testing.T) {
+	f := &fakeConfigReader{raw: "v1"}
+	s := &validatedSubscriber{client: f, value: "v1"}
+	s.validate = func(raw string) bool {
+		if raw == "stop" {
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+			return false
+		}
+		return true
+	}
+	if err := s.AddListener(func() {}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		f.listener("", "", "", "stop")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("validator deadlocked during unsubscribe")
+	}
+	if _, err := s.Value(); err == nil {
+		t.Fatal("subscription was not closed")
+	}
+}
+
+func TestSlowValidatorCannotOverwriteNewerObservation(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := &validatedSubscriber{value: "v1", validate: func(raw string) bool {
+		if raw == "v2" {
+			close(entered)
+			<-release
+		}
+		return true
+	}}
+	done := make(chan struct{})
+	go func() {
+		s.applyWatch("v2", func() {})
+		close(done)
+	}()
+	<-entered
+	s.applyWatch("v3", func() {})
+	close(release)
+	<-done
+	if got, _ := s.Value(); got != "v3" {
+		t.Fatalf("stale observation published: %s", got)
+	}
+}
+
+type lifecycleConfigSDK struct {
+	config_client.IConfigClient
+	fakeConfigReader
+}
+
+func (f *lifecycleConfigSDK) CloseClient() {}
+
+func TestPublicValidatorCanUnsubscribe(t *testing.T) {
+	f := &lifecycleConfigSDK{fakeConfigReader: fakeConfigReader{raw: "v1"}}
+	c := &Client{config: f}
+	var unsubscribe func() error
+	_, stop, err := NewConfigCenter[string](c, "id", "g", "json", func(raw string) error {
+		if raw == "stop" {
+			if err := unsubscribe(); err != nil {
+				return err
+			}
+			return errors.New("stop watching")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsubscribe = stop
+	done := make(chan struct{})
+	go func() {
+		f.listener("", "g", "id", "stop")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("public validator deadlocked in unsubscribe")
+	}
+	next, closeNext, err := NewConfigCenter[string](c, "id", "g", "json", func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeNext()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	f.listener("", "g", "id", "v2")
+	if got, _ := next.GetConfig(); got != "v2" {
+		t.Fatal("old unsubscribe canceled replacement")
 	}
 }

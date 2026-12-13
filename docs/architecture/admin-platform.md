@@ -54,3 +54,8 @@ No default account or password is committed. When `APP_ADMIN_BOOTSTRAP_TOKEN` is
 - System resources and the last super administrator cannot be removed.
 - Account disable and password reset revoke active Redis sessions.
 - Raw policy replacement is validated before persistence and retains the previous in-memory policy if saving fails.
+
+
+## Role mutation and cache authority (Round 2 repair)
+
+Admin role and resource metadata reads bypass Redis. All deployed role creation, deletion, assignment and expert replacement paths share the existing cross-instance authorization coordination lock. Membership checks use the authoritative policy store. Deletion removes the role's policy and hierarchy references before deleting metadata; metadata failure leaves an empty role and retry is safe. Recreating a missing role clears any legacy orphan rules under the same lock before inserting it. UUID account principals and role names have separate namespaces. Expert policy replacement requires role metadata for non-account principals and grouping targets. These operations are not an atomic cross-module transaction: a failed metadata write may leave a revoked role. No game dependency or new distributed transaction framework is introduced.

@@ -19,18 +19,19 @@ import (
 type Store struct {
 	db    *sql.DB
 	conn  sqlx.SqlConn
-	cache *foundationcache.ModelCache
 }
 
 func New(db *sql.DB) (*Store, error) {
-	return NewCached(db, nil)
-}
-
-func NewCached(db *sql.DB, modelCache *foundationcache.ModelCache) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("mysql database is required")
 	}
-	return &Store{db: db, conn: foundationdb.WrapSqlConn(db), cache: modelCache}, nil
+	return &Store{db: db, conn: foundationdb.WrapSqlConn(db)}, nil
+}
+
+// NewCached is retained for existing callers. Admin metadata is authoritative
+// in MySQL and intentionally bypasses the auxiliary model cache.
+func NewCached(db *sql.DB, _ *foundationcache.ModelCache) (*Store, error) {
+	return New(db)
 }
 
 type roleRow struct {
@@ -114,20 +115,7 @@ func (s *Store) ListRoles(ctx context.Context) ([]admin.Role, error) {
 }
 
 func (s *Store) GetRole(ctx context.Context, code string) (admin.Role, error) {
-	code = strings.TrimSpace(code)
-	if s.cache == nil {
-		return s.GetRoleFresh(ctx, code)
-	}
-	var role admin.Role
-	err := s.cache.TakeCtx(ctx, &role, s.roleKey(code), func(value any) error {
-		loaded, err := s.GetRoleFresh(ctx, code)
-		if err != nil {
-			return err
-		}
-		*value.(*admin.Role) = loaded
-		return nil
-	})
-	return role, err
+	return s.GetRoleFresh(ctx, code)
 }
 
 func (s *Store) GetRoleFresh(ctx context.Context, code string) (admin.Role, error) {
@@ -157,9 +145,6 @@ func (s *Store) CreateRole(ctx context.Context, role admin.Role) (admin.Role, er
 	if err != nil {
 		return admin.Role{}, translate(err)
 	}
-	if err := s.invalidate(ctx, s.roleKey(role.Code)); err != nil {
-		return admin.Role{}, err
-	}
 	return s.GetRoleFresh(ctx, role.Code)
 }
 
@@ -179,9 +164,6 @@ func (s *Store) UpdateRole(ctx context.Context, role admin.Role) (admin.Role, er
 	if err := requireAffected(result); err != nil {
 		return admin.Role{}, err
 	}
-	if err := s.invalidate(ctx, s.roleKey(role.Code)); err != nil {
-		return admin.Role{}, err
-	}
 	return s.GetRoleFresh(ctx, role.Code)
 }
 
@@ -194,7 +176,7 @@ func (s *Store) DeleteRole(ctx context.Context, code string) error {
 	if err := requireAffected(result); err != nil {
 		return err
 	}
-	return s.invalidate(ctx, s.roleKey(code))
+	return nil
 }
 
 func (s *Store) ListResources(ctx context.Context) ([]admin.Resource, error) {
@@ -216,20 +198,7 @@ func (s *Store) ListResources(ctx context.Context) ([]admin.Resource, error) {
 }
 
 func (s *Store) GetResource(ctx context.Context, code string) (admin.Resource, error) {
-	code = strings.TrimSpace(code)
-	if s.cache == nil {
-		return s.GetResourceFresh(ctx, code)
-	}
-	var resource admin.Resource
-	err := s.cache.TakeCtx(ctx, &resource, s.resourceKey(code), func(value any) error {
-		loaded, err := s.GetResourceFresh(ctx, code)
-		if err != nil {
-			return err
-		}
-		*value.(*admin.Resource) = loaded
-		return nil
-	})
-	return resource, err
+	return s.GetResourceFresh(ctx, code)
 }
 
 func (s *Store) GetResourceFresh(ctx context.Context, code string) (admin.Resource, error) {
@@ -259,9 +228,6 @@ func (s *Store) CreateResource(ctx context.Context, resource admin.Resource) (ad
 	if err != nil {
 		return admin.Resource{}, translate(err)
 	}
-	if err := s.invalidate(ctx, s.resourceKey(resource.Code)); err != nil {
-		return admin.Resource{}, err
-	}
 	return s.GetResourceFresh(ctx, resource.Code)
 }
 
@@ -281,9 +247,6 @@ func (s *Store) UpdateResource(ctx context.Context, resource admin.Resource) (ad
 	if err := requireAffected(result); err != nil {
 		return admin.Resource{}, err
 	}
-	if err := s.invalidate(ctx, s.resourceKey(resource.Code)); err != nil {
-		return admin.Resource{}, err
-	}
 	return s.GetResourceFresh(ctx, resource.Code)
 }
 
@@ -296,7 +259,7 @@ func (s *Store) DeleteResource(ctx context.Context, code string) error {
 	if err := requireAffected(result); err != nil {
 		return err
 	}
-	return s.invalidate(ctx, s.resourceKey(code))
+	return nil
 }
 
 func (s *Store) AppendAudit(ctx context.Context, event admin.AuditEvent) error {
@@ -405,27 +368,6 @@ func validateResource(resource *admin.Resource) error {
 	}
 	resource.Actions = actions
 	return nil
-}
-
-func (s *Store) roleKey(code string) string {
-	if s.cache == nil {
-		return ""
-	}
-	return s.cache.Key("role", code)
-}
-
-func (s *Store) resourceKey(code string) string {
-	if s.cache == nil {
-		return ""
-	}
-	return s.cache.Key("resource", code)
-}
-
-func (s *Store) invalidate(ctx context.Context, keys ...string) error {
-	if s.cache == nil {
-		return nil
-	}
-	return s.cache.DelCtx(ctx, keys...)
 }
 
 func requireAffected(result sql.Result) error {

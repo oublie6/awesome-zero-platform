@@ -216,15 +216,27 @@ func (s *Service) GetAccount(ctx context.Context, accountID string) (identity.Ac
 }
 
 func (s *Service) CreateAccount(ctx context.Context, input identity.CreateAccountInput, roles []string, actor Actor) (identity.Account, error) {
-	account, err := s.identity.CreateAccount(ctx, input)
-	if err != nil {
-		return identity.Account{}, err
-	}
-	if len(roles) > 0 {
-		if err := s.authorization.ReplaceRolesForUser(ctx, account.ID, uniqueStrings(roles)); err != nil {
-			_, _ = s.identity.DisableAccount(ctx, account.ID)
-			return identity.Account{}, err
+	roles = uniqueStrings(roles)
+	var account identity.Account
+	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		if err := s.requireRoles(lockCtx, roles); err != nil {
+			return err
 		}
+		var err error
+		account, err = s.identity.CreateAccount(lockCtx, input)
+		if err != nil {
+			return err
+		}
+		if len(roles) > 0 {
+			if err := s.authorization.ReplaceRolesForUser(lockCtx, account.ID, roles); err != nil {
+				_, _ = s.identity.DisableAccount(lockCtx, account.ID)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return account, err
 	}
 	s.audit(ctx, actor, "account.create", "account", account.ID, "success", map[string]any{"roles": roles})
 	return account, nil
@@ -255,9 +267,15 @@ func (s *Service) SetAccountEnabled(ctx context.Context, accountID string, enabl
 			if err := s.ensureCanDisableSuperAdmin(lockCtx, accountID); err != nil {
 				return err
 			}
-			account, err = s.identity.DisableAccount(lockCtx, accountID)
+			account, err = s.getAccountFresh(lockCtx, accountID)
 			if err != nil {
 				return err
+			}
+			if account.Status != identity.StatusDisabled {
+				account, err = s.identity.DisableAccount(lockCtx, accountID)
+				if err != nil {
+					return err
+				}
 			}
 			// A failed session fence leaves the database safely disabled,
 			// and MUST NOT be reported as a successful disable.
@@ -308,36 +326,113 @@ func (s *Service) GetRole(ctx context.Context, code string) (Role, error) {
 	return s.repository.GetRole(ctx, code)
 }
 func (s *Service) CreateRole(ctx context.Context, role Role, actor Actor) (Role, error) {
-	created, err := s.repository.CreateRole(ctx, role)
+	role.Code = strings.TrimSpace(role.Code)
+	if _, err := uuid.Parse(role.Code); err == nil {
+		return Role{}, fmt.Errorf("%w: role code must not be an account ID", ErrConflict)
+	}
+	var created Role
+	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		if _, err := s.repository.GetRole(lockCtx, role.Code); err == nil {
+			return ErrConflict
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		// A recreated role must not inherit legacy orphaned rules. Keep the
+		// same cross-instance lock through cleanup and metadata creation.
+		if err := s.clearRoleRules(lockCtx, role.Code); err != nil {
+			return err
+		}
+		var err error
+		created, err = s.repository.CreateRole(lockCtx, role)
+		return err
+	})
 	if err == nil {
 		s.audit(ctx, actor, "role.create", "role", created.Code, "success", nil)
 	}
 	return created, err
 }
+
 func (s *Service) UpdateRole(ctx context.Context, role Role, actor Actor) (Role, error) {
-	updated, err := s.repository.UpdateRole(ctx, role)
+	var updated Role
+	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		var err error
+		updated, err = s.repository.UpdateRole(lockCtx, role)
+		return err
+	})
 	if err == nil {
 		s.audit(ctx, actor, "role.update", "role", updated.Code, "success", nil)
 	}
 	return updated, err
 }
+
 func (s *Service) DeleteRole(ctx context.Context, code string, actor Actor) error {
 	code = strings.TrimSpace(code)
 	if code == SuperAdminRole {
 		return ErrProtectedRole
 	}
-	if users, err := s.authorization.UsersForRole(ctx, code); err != nil {
-		return err
-	} else if len(users) > 0 {
-		return fmt.Errorf("%w: role still has members", ErrConflict)
+	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		role, err := s.repository.GetRole(lockCtx, code)
+		if errors.Is(err, ErrNotFound) {
+			return nil // retry after a completed delete
+		}
+		if err != nil {
+			return err
+		}
+		if role.System {
+			return ErrProtectedRole
+		}
+		code = role.Code
+		users, err := s.authorization.UsersForRole(lockCtx, code)
+		if err != nil {
+			return err
+		}
+		if len(users) > 0 {
+			return fmt.Errorf("%w: role still has members", ErrConflict)
+		}
+		// Revoke first. A failed metadata delete leaves an empty role that
+		// can be safely retried, not orphaned privileges.
+		if err := s.clearRoleRules(lockCtx, code); err != nil {
+			return err
+		}
+		return s.repository.DeleteRole(lockCtx, code)
+	})
+	if err == nil {
+		s.audit(ctx, actor, "role.delete", "role", code, "success", nil)
 	}
-	if err := s.repository.DeleteRole(ctx, code); err != nil {
+	return err
+}
+
+func (s *Service) clearRoleRules(ctx context.Context, code string) error {
+	rules, err := s.authorization.ListRawRules(ctx)
+	if err != nil {
 		return err
 	}
-	if err := s.authorization.ReplacePermissionsForRole(ctx, code, nil); err != nil {
-		return err
+	filtered := make([]authz.RawRule, 0, len(rules))
+	for _, rule := range rules {
+		if len(rule.Values) > 0 && rule.Values[0] == code && (rule.PType == "p" || rule.PType == "g") {
+			continue
+		}
+		if rule.PType == "g" && len(rule.Values) > 1 && rule.Values[1] == code {
+			continue
+		}
+		filtered = append(filtered, rule)
 	}
-	s.audit(ctx, actor, "role.delete", "role", code, "success", nil)
+	if len(filtered) == len(rules) {
+		return nil
+	}
+	return s.authorization.ReplaceRawRules(ctx, filtered)
+}
+
+func (s *Service) requireRoles(ctx context.Context, roles []string) error {
+	for _, code := range roles {
+		role, err := s.repository.GetRole(ctx, code)
+		if err != nil {
+			return err
+		}
+		if role.Code != code {
+			return ErrNotFound
+		}
+	}
 	return nil
 }
 
@@ -380,6 +475,9 @@ func (s *Service) RolesForAccount(ctx context.Context, accountID string) ([]stri
 func (s *Service) ReplaceAccountRoles(ctx context.Context, accountID string, roles []string, actor Actor) error {
 	roles = uniqueStrings(roles)
 	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		if err := s.requireRoles(lockCtx, roles); err != nil {
+			return err
+		}
 		current, err := s.authorization.RolesForUser(lockCtx, accountID)
 		if err != nil {
 			return err
@@ -411,10 +509,16 @@ func (s *Service) PermissionsForRole(ctx context.Context, role string) ([]authz.
 }
 
 func (s *Service) ReplaceRolePermissions(ctx context.Context, role string, permissions []authz.Permission, actor Actor) error {
+	role = strings.TrimSpace(role)
 	if role == SuperAdminRole && !containsPermission(permissions, "/*", ".*") {
 		return ErrProtectedRole
 	}
-	if err := s.authorization.ReplacePermissionsForRole(ctx, role, permissions); err != nil {
+	if err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		if err := s.requireRoles(lockCtx, []string{role}); err != nil {
+			return err
+		}
+		return s.authorization.ReplacePermissionsForRole(lockCtx, role, permissions)
+	}); err != nil {
 		return err
 	}
 	s.audit(ctx, actor, "role.permissions.replace", "role", role, "success", map[string]any{"permissions": permissions})
@@ -438,7 +542,30 @@ func (s *Service) ReplaceRawRules(ctx context.Context, rules []authz.RawRule, ac
 	if err := s.ValidateRawRules(ctx, rules); err != nil {
 		return err
 	}
-	if err := s.authorization.ReplaceRawRules(ctx, rules); err != nil {
+	if err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
+		// Account IDs are UUIDs. Every non-account principal and grouping
+		// target must name existing role metadata, preventing orphan grants.
+		for _, rule := range rules {
+			if len(rule.Values) == 0 {
+				return ErrConflict
+			}
+			subject := strings.TrimSpace(rule.Values[0])
+			if _, err := uuid.Parse(subject); err != nil {
+				if err := s.requireRoles(lockCtx, []string{subject}); err != nil {
+					return err
+				}
+			}
+			if strings.TrimSpace(rule.PType) == "g" {
+				if len(rule.Values) != 2 {
+					return ErrConflict
+				}
+				if err := s.requireRoles(lockCtx, []string{strings.TrimSpace(rule.Values[1])}); err != nil {
+					return err
+				}
+			}
+		}
+		return s.authorization.ReplaceRawRules(lockCtx, rules)
+	}); err != nil {
 		return err
 	}
 	s.audit(ctx, actor, "authorization.raw.replace", "authorization_engine", s.EngineInfo(ctx).ID, "success", map[string]any{"ruleCount": len(rules)})

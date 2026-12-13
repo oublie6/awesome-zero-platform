@@ -8,14 +8,13 @@ import (
 	"strings"
 
 	"github.com/redis/go-redis/v9"
-	zerocache "github.com/zeromicro/go-zero/core/stores/cache"
 )
 
 // ModelCache provides the cache-aside behavior used by entity persistence
 // adapters. It deliberately exposes only key construction, cached reads and
 // invalidation so Redis details do not escape into application services.
 type modelBackend interface {
-	TakeCtx(context.Context, any, string, func(any) error) error
+	TakeCtx(context.Context, any, string, func(context.Context, any) error) error
 	DelCtx(context.Context, ...string) error
 	IsNotFound(error) bool
 }
@@ -69,7 +68,7 @@ func NewModelCache(cfg Config, namespace string, errNotFound error, owned ...*re
 }
 
 // NewModelCacheWithBackend supports deterministic persistence-adapter tests.
-func NewModelCacheWithBackend(backend zerocache.Cache, prefix string, errNotFound error) (*ModelCache, error) {
+func NewModelCacheWithBackend(backend modelBackend, prefix string, errNotFound error) (*ModelCache, error) {
 	if backend == nil {
 		return nil, fmt.Errorf("model cache backend is required")
 	}
@@ -97,12 +96,12 @@ func (c *ModelCache) Key(parts ...string) string {
 
 // TakeCtx reads through the bound cache. When caching is disabled it invokes the
 // database loader directly.
-func (c *ModelCache) TakeCtx(ctx context.Context, value any, key string, loader func(any) error) error {
+func (c *ModelCache) TakeCtx(ctx context.Context, value any, key string, loader func(context.Context, any) error) error {
 	if loader == nil {
 		return fmt.Errorf("model cache loader is required")
 	}
 	if c == nil || c.backend == nil {
-		return loader(value)
+		return loader(ctx, value)
 	}
 	return c.backend.TakeCtx(ctx, value, key, loader)
 }

@@ -63,3 +63,18 @@ func TestAdminPasswordResetRequiresPreAndPostRevocation(t *testing.T) {
 		t.Fatalf("password reset revocations=%d, want 2", tracker.calls)
 	}
 }
+
+func TestDisableRetryRevokesSessionsAfterCommittedStatus(t *testing.T) {
+	id := newFakeAdminIdentity(identity.Account{ID: "affected-account", Status: identity.StatusActive})
+	service := newAdminTestService(t, id, newFakeAdminAuthorization(), &lockingAdminRepository{})
+	tracker := &recorderSessionAdmin{err: errors.New("redis unavailable")}
+	service.sessions = tracker
+	if _, err := service.SetAccountEnabled(context.Background(), "affected-account", false, Actor{}); err == nil {
+		t.Fatal("expected session fencing failure")
+	}
+	tracker.err = nil
+	account, err := service.SetAccountEnabled(context.Background(), "affected-account", false, Actor{})
+	if err != nil || account.Status != identity.StatusDisabled || tracker.calls != 2 {
+		t.Fatalf("retry failed: status=%s calls=%d error=%v", account.Status, tracker.calls, err)
+	}
+}

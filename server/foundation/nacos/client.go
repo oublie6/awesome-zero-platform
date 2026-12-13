@@ -166,16 +166,17 @@ func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.configMu.Lock()
 		c.configClosed = true
-		for _, sub := range c.subscriptions {
+		subscriptions := c.subscriptions
+		c.subscriptions = nil
+		c.configMu.Unlock()
+		for _, sub := range subscriptions {
 			if err := sub.Close(); err != nil {
 				c.closeErr = err
 			}
 		}
-		c.subscriptions = nil
 		if c.config != nil {
 			c.config.CloseClient()
 		}
-		c.configMu.Unlock()
 		if c.naming != nil {
 			c.naming.CloseClient()
 		}

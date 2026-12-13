@@ -13,7 +13,6 @@ import (
 
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
-	"github.com/casbin/casbin/v2/persist"
 	foundationdb "github.com/oublie6/awesome-zero-platform/server/foundation/database"
 	"github.com/oublie6/awesome-zero-platform/server/platform/authz"
 	"github.com/redis/go-redis/v9"
@@ -40,7 +39,6 @@ type Engine struct {
 	enforcer *casbin.SyncedEnforcer
 	db       *sql.DB
 	sqlConn  sqlx.SqlConn
-	adapter  *mysqlAdapter
 
 	adminMu sync.Mutex
 
@@ -64,27 +62,23 @@ func New(db *sql.DB) (*Engine, error) {
 	if db == nil {
 		return nil, fmt.Errorf("mysql database is required")
 	}
-	conn := foundationdb.WrapSqlConn(db)
-	adapter := &mysqlAdapter{db: db, conn: conn}
-	m, err := model.NewModelFromString(modelText)
-	if err != nil {
-		return nil, fmt.Errorf("create casbin model: %w", err)
+	cfg := ClusterConfig{}
+	cfg.prepare()
+	e := &Engine{
+		db: db, sqlConn: foundationdb.WrapSqlConn(db), cluster: cfg,
 	}
-	enforcer, err := casbin.NewSyncedEnforcer(m, adapter)
-	if err != nil {
-		return nil, fmt.Errorf("create casbin enforcer: %w", err)
+	if err := e.reloadStablePolicy(context.Background(), 0); err != nil {
+		return nil, err
 	}
-	return &Engine{
-		enforcer: enforcer,
-		db:       db,
-		sqlConn:  conn,
-		adapter:  adapter,
-		loadedAt: time.Now().UTC(),
-	}, nil
+	return e, nil
 }
 
 func (e *Engine) Enforce(_ context.Context, subject, resource, action string) (bool, error) {
-	return e.enforcer.Enforce(subject, resource, action)
+	active, err := e.activeEnforcer()
+	if err != nil {
+		return false, err
+	}
+	return active.Enforce(subject, resource, action)
 }
 
 func (e *Engine) AddRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
@@ -154,120 +148,6 @@ func (e *Engine) DeleteRole(ctx context.Context, role string) (bool, error) {
 	})
 }
 
-type mysqlAdapter struct {
-	db          *sql.DB
-	conn        sqlx.SqlConn
-	loadContext context.Context // only assigned under Engine.adminMu during reload
-}
-
-type casbinPolicyRow struct {
-	PType string `db:"ptype"`
-	V0    string `db:"v0"`
-	V1    string `db:"v1"`
-	V2    string `db:"v2"`
-	V3    string `db:"v3"`
-	V4    string `db:"v4"`
-	V5    string `db:"v5"`
-}
-
-func (a *mysqlAdapter) LoadPolicy(m model.Model) error {
-	ctx := a.loadContext
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var rows []casbinPolicyRow
-	if err := a.conn.QueryRowsCtx(ctx, &rows, `SELECT ptype, v0, v1, v2, v3, v4, v5
-        FROM authorization_casbin_rules ORDER BY rule_id`); err != nil {
-		return err
-	}
-	for _, row := range rows {
-		values := []string{row.V0, row.V1, row.V2, row.V3, row.V4, row.V5}
-		for len(values) > 0 && values[len(values)-1] == "" {
-			values = values[:len(values)-1]
-		}
-		if err := persist.LoadPolicyLine(row.PType+", "+strings.Join(values, ", "), m); err != nil {
-			return fmt.Errorf("load casbin policy: %w", err)
-		}
-	}
-	return nil
-}
-
-func (a *mysqlAdapter) SavePolicy(m model.Model) error {
-	// Casbin's persistence callback has no request context. Preserve that API
-	// while observing its native transaction as an explicitly independent root.
-	return foundationdb.TraceTransaction(context.Background(), func(context.Context) error {
-
-		tx, err := a.db.Begin()
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-
-		if _, err := tx.Exec(`DELETE FROM authorization_casbin_rules`); err != nil {
-			return err
-		}
-		for _, section := range []string{"p", "g"} {
-			for ptype, assertion := range m[section] {
-				for _, rule := range assertion.Policy {
-					if err := insertRule(tx, ptype, rule); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return tx.Commit()
-	})
-}
-
-func (a *mysqlAdapter) AddPolicy(_ string, ptype string, rule []string) error {
-	return insertRule(a.conn, ptype, rule)
-}
-
-func (a *mysqlAdapter) RemovePolicy(_ string, ptype string, rule []string) error {
-	values := padded(rule)
-	_, err := a.conn.Exec(`DELETE FROM authorization_casbin_rules
-		WHERE ptype = ? AND v0 = ? AND v1 = ? AND v2 = ? AND v3 = ? AND v4 = ? AND v5 = ?`,
-		ptype, values[0], values[1], values[2], values[3], values[4], values[5])
-	return err
-}
-
-func (a *mysqlAdapter) RemoveFilteredPolicy(_ string, ptype string, fieldIndex int, fieldValues ...string) error {
-	if fieldIndex < 0 || fieldIndex > 5 {
-		return fmt.Errorf("casbin field index must be between 0 and 5")
-	}
-	query := `DELETE FROM authorization_casbin_rules WHERE ptype = ?`
-	args := []any{ptype}
-	for offset, value := range fieldValues {
-		if value == "" {
-			continue
-		}
-		column := fieldIndex + offset
-		if column > 5 {
-			return fmt.Errorf("casbin filtered policy exceeds v5")
-		}
-		query += fmt.Sprintf(" AND v%d = ?", column)
-		args = append(args, value)
-	}
-	_, err := a.conn.Exec(query, args...)
-	return err
-}
-
-type execer interface {
-	Exec(string, ...any) (sql.Result, error)
-}
-
-func insertRule(exec execer, ptype string, rule []string) error {
-	values := padded(rule)
-	ruleHash, err := fingerprint(ptype, values)
-	if err != nil {
-		return err
-	}
-	_, err = exec.Exec(`INSERT IGNORE INTO authorization_casbin_rules
-		(rule_hash, ptype, v0, v1, v2, v3, v4, v5) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ruleHash, ptype, values[0], values[1], values[2], values[3], values[4], values[5])
-	return err
-}
-
 func fingerprint(ptype string, values [6]string) (string, error) {
 	payload, err := json.Marshal([7]string{ptype, values[0], values[1], values[2], values[3], values[4], values[5]})
 	if err != nil {
@@ -306,22 +186,13 @@ func removeExactRule(rules []authz.RawRule, candidate authz.RawRule) []authz.Raw
 	return filtered
 }
 
-func (e *Engine) setLoadedAt(value time.Time) {
-	e.stateMu.Lock()
-	e.loadedAt = value.UTC()
-	e.stateMu.Unlock()
-}
-
-func (e *Engine) setVersions(local, database uint64) {
-	e.stateMu.Lock()
-	e.localVersion = local
-	e.databaseVersion = database
-	e.stateMu.Unlock()
-}
-
 func (e *Engine) setDatabaseVersion(version uint64) {
 	e.stateMu.Lock()
-	e.databaseVersion = version
+	if version < e.databaseVersion {
+		e.lastSyncErr = fmt.Errorf("authorization policy version regressed")
+	} else {
+		e.databaseVersion = version
+	}
 	e.stateMu.Unlock()
 }
 
@@ -357,4 +228,55 @@ func (e *Engine) stateSnapshot() (loadedAt time.Time, local, database uint64, sy
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
 	return e.loadedAt, e.localVersion, e.databaseVersion, e.lastSyncErr, e.lastSyncAt, e.watcherConnected
+}
+
+// activeEnforcer captures one confirmed snapshot under the existing state lock.
+// Published enforcers are never mutated. Known stale or failed state denies access.
+func (e *Engine) activeEnforcer() (*casbin.SyncedEnforcer, error) {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
+	if e.enforcer == nil || e.lastSyncErr != nil || e.localVersion != e.databaseVersion {
+		return nil, fmt.Errorf("authorization policy unavailable")
+	}
+	return e.enforcer, nil
+}
+
+func (e *Engine) publishSnapshot(candidate *casbin.SyncedEnforcer, version uint64) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	now := time.Now().UTC()
+	e.enforcer = candidate
+	e.localVersion = version
+	e.databaseVersion = version
+	e.loadedAt = now
+	e.lastSyncAt = now
+	e.lastSyncErr = nil
+}
+
+// Build an isolated Enforcer from the exact rules read in a database snapshot.
+func (e *Engine) buildSnapshot(rules []authz.RawRule) (*casbin.SyncedEnforcer, error) {
+	if err := e.ValidateRawRules(context.Background(), rules); err != nil {
+		return nil, err
+	}
+	m, err := model.NewModelFromString(modelText)
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := casbin.NewSyncedEnforcer(m)
+	if err != nil {
+		return nil, err
+	}
+	candidate.EnableAutoSave(false)
+	for _, rule := range rules {
+		values := stringSliceToAny(trimmedValues(rule.Values))
+		if rule.PType == "p" {
+			_, err = candidate.AddNamedPolicy("p", values...)
+		} else {
+			_, err = candidate.AddNamedGroupingPolicy("g", values...)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return candidate, nil
 }

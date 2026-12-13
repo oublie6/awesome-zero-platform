@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	foundationcache "github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 )
@@ -58,7 +57,7 @@ func TestCachedAccountReadUsesLoaderThroughCache(t *testing.T) {
 
 	loads := 0
 	var account Account
-	err = store.takeAccount(context.Background(), &account, store.accountIDKey("account-1"), func() (Account, error) {
+	err = store.takeAccount(context.Background(), &account, store.accountIDKey("account-1"), func(context.Context) (Account, error) {
 		loads++
 		return Account{ID: "account-1", DisplayName: "Cached User"}, nil
 	})
@@ -76,37 +75,12 @@ type recordingIdentityCache struct {
 	deleted  []string
 }
 
-func (f *recordingIdentityCache) Del(keys ...string) error {
-	return f.DelCtx(context.Background(), keys...)
-}
 func (f *recordingIdentityCache) DelCtx(_ context.Context, keys ...string) error {
 	f.deleted = append([]string(nil), keys...)
 	return nil
 }
-func (f *recordingIdentityCache) Get(string, any) error { return f.notFound }
-func (f *recordingIdentityCache) GetCtx(context.Context, string, any) error {
-	return f.notFound
-}
 func (f *recordingIdentityCache) IsNotFound(err error) bool { return errors.Is(err, f.notFound) }
-func (f *recordingIdentityCache) Set(string, any) error     { return nil }
-func (f *recordingIdentityCache) SetCtx(context.Context, string, any) error {
-	return nil
-}
-func (f *recordingIdentityCache) SetWithExpire(string, any, time.Duration) error { return nil }
-func (f *recordingIdentityCache) SetWithExpireCtx(context.Context, string, any, time.Duration) error {
-	return nil
-}
-func (f *recordingIdentityCache) Take(value any, key string, query func(any) error) error {
-	return f.TakeCtx(context.Background(), value, key, query)
-}
-func (f *recordingIdentityCache) TakeCtx(_ context.Context, value any, key string, query func(any) error) error {
+func (f *recordingIdentityCache) TakeCtx(ctx context.Context, value any, key string, query func(context.Context, any) error) error {
 	f.takeKey = key
-	return query(value)
-}
-func (f *recordingIdentityCache) TakeWithExpire(value any, key string, query func(any, time.Duration) error) error {
-	return f.TakeWithExpireCtx(context.Background(), value, key, query)
-}
-func (f *recordingIdentityCache) TakeWithExpireCtx(_ context.Context, value any, key string, query func(any, time.Duration) error) error {
-	f.takeKey = key
-	return query(value, time.Minute)
+	return query(ctx, value)
 }

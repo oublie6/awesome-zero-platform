@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,13 +62,13 @@ func TestOwnedModelCacheACLIsolation(t *testing.T) {
 	}{{ca, "a"}, {cb, "b"}} {
 		var value string
 		key := item.cache.Key("entity")
-		if err := item.cache.TakeCtx(ctx, &value, key, func(v any) error {
+		if err := item.cache.TakeCtx(ctx, &value, key, func(_ context.Context, v any) error {
 			*v.(*string) = item.value
 			return nil
 		}); err != nil || value != item.value {
 			t.Fatalf("cache fill failed: %v", err)
 		}
-		if err := item.cache.TakeCtx(ctx, &value, key, func(any) error { return errors.New("unexpected load") }); err != nil {
+		if err := item.cache.TakeCtx(ctx, &value, key, func(context.Context, any) error { return errors.New("unexpected load") }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -82,10 +83,10 @@ func TestOwnedModelCacheACLIsolation(t *testing.T) {
 	}
 	missing := ca.Key("missing")
 	var absent string
-	if err := ca.TakeCtx(ctx, &absent, missing, func(any) error { return errModelNotFound }); !errors.Is(err, errModelNotFound) {
+	if err := ca.TakeCtx(ctx, &absent, missing, func(context.Context, any) error { return errModelNotFound }); !errors.Is(err, errModelNotFound) {
 		t.Fatal("negative cache did not preserve not-found sentinel")
 	}
-	if err := ca.TakeCtx(ctx, &absent, missing, func(any) error { return errors.New("unexpected negative reload") }); !errors.Is(err, errModelNotFound) {
+	if err := ca.TakeCtx(ctx, &absent, missing, func(context.Context, any) error { return errors.New("unexpected negative reload") }); !errors.Is(err, errModelNotFound) {
 		t.Fatal("negative cache hit lost sentinel")
 	}
 	if err := ca.DelCtx(ctx, missing, ca.Key("entity")); err != nil {
@@ -95,13 +96,112 @@ func TestOwnedModelCacheACLIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var value string
-	if err := ca.TakeCtx(ctx, &value, ca.Key("entity"), func(any) error { return nil }); err == nil {
+	if err := ca.TakeCtx(ctx, &value, ca.Key("entity"), func(context.Context, any) error { return nil }); err == nil {
 		t.Fatal("closed model cache pool still usable")
 	}
-	if err := cb.TakeCtx(ctx, &value, cb.Key("entity"), func(any) error { return errors.New("unexpected load") }); err != nil || value != "b" {
+	if err := cb.TakeCtx(ctx, &value, cb.Key("entity"), func(context.Context, any) error { return errors.New("unexpected load") }); err != nil || value != "b" {
 		t.Fatal("closing A disrupted B")
 	}
 	if err := cb.DelCtx(ctx, cb.Key("entity")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type joinedContext struct {
+	context.Context
+	joined chan struct{}
+	once sync.Once
+}
+
+func (c *joinedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
+}
+
+func TestOwnedModelCacheCancellationIsolation(t *testing.T) {
+	if os.Getenv("APP_API_INTEGRATION") != "1" {
+		t.Skip("requires disposable Redis integration service")
+	}
+	addr := os.Getenv("APP_REDIS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:6379"
+	}
+	password := os.Getenv("APP_REDIS_PASSWORD")
+	if password == "" {
+		password = "local-dev-only-redis-password"
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr, Username: os.Getenv("APP_REDIS_USERNAME"), Password: password})
+	defer client.Close()
+	c := newOwnedModelBackend(client, ModelConfig{TTL: time.Minute, NotFoundTTL: time.Second}, errModelNotFound)
+	for _, cancelLeader := range []bool{false, true} {
+		key := fmt.Sprintf("integration:cache:cancel:%d", time.Now().UnixNano())
+		leader, cancelA := context.WithCancel(context.Background())
+		follower, cancelB := context.WithCancel(context.Background())
+		joined := &joinedContext{Context: follower, joined: make(chan struct{})}
+		entered, release := make(chan struct{}), make(chan struct{})
+		aDone, bDone := make(chan error, 1), make(chan error, 1)
+		var a, b string
+		go func() {
+			aDone <- c.TakeCtx(leader, &a, key, func(ctx context.Context, target any) error {
+				close(entered)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+					*target.(*string) = "shared"
+					return nil
+				}
+			})
+		}()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			cancelA()
+			cancelB()
+			t.Fatal("loader never entered")
+		}
+		go func() {
+			bDone <- c.TakeCtx(joined, &b, key, func(context.Context, any) error {
+				return errors.New("unexpected second load")
+			})
+		}()
+		select {
+		case <-joined.joined:
+		case <-time.After(time.Second):
+			cancelA()
+			cancelB()
+			close(release)
+			t.Fatal("follower never joined")
+		}
+		canceled, live := bDone, aDone
+		if cancelLeader {
+			cancelA()
+			canceled, live = aDone, bDone
+		} else {
+			cancelB()
+		}
+		select {
+		case err := <-canceled:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled caller: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("canceled caller blocked")
+		}
+		close(release)
+		select {
+		case err := <-live:
+			if err != nil {
+				t.Errorf("live caller failed: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("live caller blocked")
+		}
+		cancelA()
+		cancelB()
+		if cancelLeader && (a != "" || b != "shared") || !cancelLeader && (b != "" || a != "shared") {
+			t.Errorf("destinations were not isolated: a=%q b=%q", a, b)
+		}
+		_ = client.Del(context.Background(), key).Err()
 	}
 }

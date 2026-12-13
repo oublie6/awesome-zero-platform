@@ -74,3 +74,12 @@ Run 49080110430: unit, MySQL/Redis integration, Admin and HPKE passed; PostgreSQ
 ## Independent acceptance repair candidate
 
 CI #1686 on 51db3a2 succeeded (8/8 jobs, ci/full). Codex report docs/reports/pc-0001-independent-acceptance-51db3a2.md concluded FAIL (F01 P1 and F02-F05 P2). Keep that immutable report and SHA as development rollback reference, not independent PASS. Repair candidate: bracket Casbin policy reload with durable versions for startup/reconciliation/committed writes and serialize lifecycle; Nacos watch generation, close ordering and per-key subscription ownership; sanitized SQL operation spans over actual sqlx execution including prepared and transaction sessions; Redis native command/pipeline hooks and sanitized rotation; exact owned model-cache binding, no global address-keyed cache pool. Real startup-revocation and Redis ACL regressions added, plus deterministic Nacos/trace/binding tests. New exact-SHA CI and Codex reacceptance required. Other known scope limitations remain unchanged; no deployment or main change.
+
+
+## Round 2 repair candidate
+
+- Refactor policy synchronization around a MySQL repeatable-read snapshot and independent Casbin Enforcer; serialize publication with the existing state lock and fail closed on known stale/failed synchronization. Both write modes use the same versioned transaction.
+- Nacos validation outside locks, generation-checked publication and serialized go-zero notifications; no callback self-drain on close.
+- Context-aware singleflight with independent result objects and bounded work; positive and negative TTL jitter.
+- Authoritative Admin metadata, revoke-before-delete, guarded role creation/assignment/expert writes and safe retries. Identity committed writes do not masquerade as failed because an auxiliary cache cannot be invalidated.
+- Regression tests and CI required on the exact new candidate. Round 2 historical FAIL is retained; no independent acceptance claimed.

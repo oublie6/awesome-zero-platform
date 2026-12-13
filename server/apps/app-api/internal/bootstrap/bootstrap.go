@@ -163,17 +163,11 @@ func New(configFile string) (*App, error) {
 	svcCtx.Resources = owned
 
 	var identityModelCache *cache.ModelCache
-	var adminModelCache *cache.ModelCache
 	if mysqlResource.DB() != nil {
 		identityModelCache, err = cache.NewModelCache(cacheConfig, "identity:account", identity.ErrAccountNotFound, modelRedis.Client())
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize identity model cache: %w", err)
-		}
-		adminModelCache, err = cache.NewModelCache(cacheConfig, "admin", admin.ErrNotFound, modelRedis.Client())
-		if err != nil {
-			closeResources()
-			return nil, fmt.Errorf("initialize admin model cache: %w", err)
 		}
 		svcCtx.Identity = identity.NewServiceWithCache(mysqlResource, identityModelCache)
 	}
@@ -263,7 +257,7 @@ func New(configFile string) (*App, error) {
 	}
 
 	if cfg.Admin.Enabled {
-		store, err := mysqlstore.NewCached(mysqlResource.DB(), adminModelCache)
+		store, err := mysqlstore.New(mysqlResource.DB())
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize admin store: %w", err)

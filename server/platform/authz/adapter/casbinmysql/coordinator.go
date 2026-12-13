@@ -3,6 +3,7 @@ package casbinmysql
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
@@ -103,3 +104,39 @@ var (
 	_ authz.PolicyManager = (*Coordinator)(nil)
 	_ authz.Administrator = (*Coordinator)(nil)
 )
+
+func (c *Coordinator) ListRawRules(ctx context.Context) ([]authz.RawRule, error) {
+	rules, err := loadRawRules(ctx, c.Engine.db)
+	if err != nil {
+		return nil, err
+	}
+	return normalizeRawRules(rules), nil
+}
+
+func (c *Coordinator) UsersForRole(ctx context.Context, role string) ([]string, error) {
+	rules, err := c.ListRawRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := c.Engine.buildSnapshot(rules)
+	if err != nil {
+		return nil, err
+	}
+	users, err := snapshot.GetUsersForRole(role)
+	sort.Strings(users)
+	return users, err
+}
+
+func (c *Coordinator) RolesForUser(ctx context.Context, accountID string) ([]string, error) {
+	rules, err := c.ListRawRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := c.Engine.buildSnapshot(rules)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := snapshot.GetImplicitRolesForUser(accountID)
+	sort.Strings(roles)
+	return roles, err
+}

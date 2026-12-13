@@ -98,7 +98,11 @@ func (e *Engine) ReplaceRawRules(ctx context.Context, rules []authz.RawRule) err
 }
 
 func (e *Engine) RolesForUser(_ context.Context, accountID string) ([]string, error) {
-	roles, err := e.enforcer.GetImplicitRolesForUser(strings.TrimSpace(accountID))
+	active, err := e.activeEnforcer()
+	if err != nil {
+		return nil, err
+	}
+	roles, err := active.GetImplicitRolesForUser(strings.TrimSpace(accountID))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +111,11 @@ func (e *Engine) RolesForUser(_ context.Context, accountID string) ([]string, er
 }
 
 func (e *Engine) UsersForRole(_ context.Context, role string) ([]string, error) {
-	users, err := e.enforcer.GetUsersForRole(strings.TrimSpace(role))
+	active, err := e.activeEnforcer()
+	if err != nil {
+		return nil, err
+	}
+	users, err := active.GetUsersForRole(strings.TrimSpace(role))
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +124,11 @@ func (e *Engine) UsersForRole(_ context.Context, role string) ([]string, error) 
 }
 
 func (e *Engine) PermissionsForRole(_ context.Context, role string) ([]authz.Permission, error) {
-	rows, err := e.enforcer.GetPermissionsForUser(strings.TrimSpace(role))
+	active, err := e.activeEnforcer()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := active.GetPermissionsForUser(strings.TrimSpace(role))
 	if err != nil {
 		return nil, err
 	}
@@ -194,14 +206,19 @@ func (e *Engine) Explain(ctx context.Context, subject, resource, action string) 
 	if subject == "" || resource == "" || action == "" {
 		return authz.Explanation{}, fmt.Errorf("subject, resource, and action are required")
 	}
-	allowed, err := e.Enforce(ctx, subject, resource, action)
+	active, err := e.activeEnforcer()
 	if err != nil {
 		return authz.Explanation{}, err
 	}
-	roles, err := e.RolesForUser(ctx, subject)
+	allowed, err := active.Enforce(subject, resource, action)
 	if err != nil {
 		return authz.Explanation{}, err
 	}
+	roles, err := active.GetImplicitRolesForUser(subject)
+	if err != nil {
+		return authz.Explanation{}, err
+	}
+	sort.Strings(roles)
 	principals := map[string]struct{}{subject: {}}
 	for _, role := range roles {
 		principals[role] = struct{}{}
@@ -214,7 +231,7 @@ func (e *Engine) Explain(ctx context.Context, subject, resource, action string) 
 		Allowed:  allowed,
 		Roles:    roles,
 	}
-	policies, err := e.enforcer.GetPolicy()
+	policies, err := active.GetPolicy()
 	if err != nil {
 		return authz.Explanation{}, err
 	}
@@ -236,11 +253,15 @@ func (e *Engine) Explain(ctx context.Context, subject, resource, action string) 
 }
 
 func (e *Engine) snapshotRules() ([]authz.RawRule, error) {
-	policies, err := e.enforcer.GetPolicy()
+	active, err := e.activeEnforcer()
 	if err != nil {
 		return nil, err
 	}
-	groups, err := e.enforcer.GetGroupingPolicy()
+	policies, err := active.GetPolicy()
+	if err != nil {
+		return nil, err
+	}
+	groups, err := active.GetGroupingPolicy()
 	if err != nil {
 		return nil, err
 	}
@@ -258,55 +279,6 @@ func (e *Engine) snapshotRules() ([]authz.RawRule, error) {
 		return rules[i].PType < rules[j].PType
 	})
 	return rules, nil
-}
-
-func (e *Engine) applyRawRules(rules []authz.RawRule) error {
-	previous, err := e.snapshotRules()
-	if err != nil {
-		return err
-	}
-	e.enforcer.EnableAutoSave(false)
-	defer e.enforcer.EnableAutoSave(true)
-	e.enforcer.ClearPolicy()
-	for _, rule := range rules {
-		values := trimmedValues(rule.Values)
-		var err error
-		switch strings.TrimSpace(rule.PType) {
-		case "p":
-			_, err = e.enforcer.AddNamedPolicy("p", stringSliceToAny(values)...)
-		case "g":
-			_, err = e.enforcer.AddNamedGroupingPolicy("g", stringSliceToAny(values)...)
-		default:
-			err = fmt.Errorf("unsupported policy type %q", rule.PType)
-		}
-		if err != nil {
-			_ = e.restoreRawRules(previous)
-			return err
-		}
-	}
-	if err := e.enforcer.SavePolicy(); err != nil {
-		_ = e.restoreRawRules(previous)
-		return fmt.Errorf("save casbin policy: %w", err)
-	}
-	return nil
-}
-
-func (e *Engine) restoreRawRules(rules []authz.RawRule) error {
-	e.enforcer.ClearPolicy()
-	for _, rule := range rules {
-		values := trimmedValues(rule.Values)
-		switch strings.TrimSpace(rule.PType) {
-		case "p":
-			if _, err := e.enforcer.AddNamedPolicy("p", stringSliceToAny(values)...); err != nil {
-				return err
-			}
-		case "g":
-			if _, err := e.enforcer.AddNamedGroupingPolicy("g", stringSliceToAny(values)...); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func (e *Engine) validatePolicySafety(current, next []authz.RawRule) error {

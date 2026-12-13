@@ -6,9 +6,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/casbin/casbin/v2/model"
 	"github.com/oublie6/awesome-zero-platform/server/platform/authz"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -86,51 +84,47 @@ func TestPolicyMutationFailureSpanIncludesRollback(t *testing.T) {
 	}
 }
 
-func TestContextlessCasbinSaveTransactionHasIndependentOutcomeSpan(t *testing.T) {
-	recorder := tracetest.NewSpanRecorder()
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	defer provider.Shutdown(context.Background())
-	previous := otel.GetTracerProvider()
-	otel.SetTracerProvider(provider)
-	defer otel.SetTracerProvider(previous)
+// The retired contextless SavePolicy callback is no longer a production path.
+// Verify the replacement snapshot transaction observes success and rollback.
+func TestPolicySnapshotTransactionSpanIncludesCleanup(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = db.Close() })
 		mock.ExpectBegin()
-		deleted := mock.ExpectExec("DELETE FROM authorization_casbin_rules")
-		failure := errors.New("save policy failed")
+		mock.ExpectQuery("SELECT version").WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(1))
+		read := mock.ExpectQuery("SELECT ptype")
+		failure := errors.New("snapshot read failed")
 		if failed {
-			deleted.WillReturnError(failure)
+			read.WillReturnError(failure)
 			mock.ExpectRollback()
 		} else {
-			deleted.WillReturnResult(sqlmock.NewResult(0, 0))
+			read.WillReturnRows(sqlmock.NewRows([]string{"ptype", "v0", "v1", "v2", "v3", "v4", "v5"})).RowsWillBeClosed()
 			mock.ExpectCommit()
 		}
-		adapter := &mysqlAdapter{db: db}
-		got := adapter.SavePolicy(model.Model{})
-		if failed && !errors.Is(got, failure) || !failed && got != nil {
-			t.Fatalf("save outcome error=%v", got)
+		recorder := tracetest.NewSpanRecorder()
+		processor := &cleanupCheckingRecorder{SpanRecorder: recorder, check: func() {
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("snapshot span ended before cleanup: %v", err)
+			}
+		}}
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(processor))
+		ctx, parent := provider.Tracer("test").Start(context.Background(), "request")
+		e := &Engine{db: db}
+		version, _, got := e.readPolicySnapshot(ctx)
+		if failed && !errors.Is(got, failure) || !failed && (got != nil || version != 1) {
+			t.Fatalf("snapshot outcome version=%d error=%v", version, got)
 		}
 		spans := recorder.Ended()
-		if len(spans) == 0 {
-			t.Fatal("contextless transaction span missing")
+		if len(spans) != 1 || spans[0].Name() != "sql.transaction" || spans[0].Parent().SpanID() != parent.SpanContext().SpanID() || (spans[0].Status().Code == codes.Error) != failed {
+			t.Fatal("snapshot transaction trace mismatch")
 		}
-		span := spans[len(spans)-1]
-		if span.Name() != "sql.transaction" || span.Parent().IsValid() || (span.Status().Code == codes.Error) != failed {
-			t.Fatal("contextless transaction outcome/root incorrect")
-		}
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Fatal(err)
-		}
+		parent.End()
+		_ = provider.Shutdown(context.Background())
 		mock.ExpectClose()
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if len(recorder.Ended()) != 2 {
-		t.Fatal("unexpected transaction span count")
 	}
 }

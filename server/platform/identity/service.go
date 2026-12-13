@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	foundationcache "github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type txRunner interface {
@@ -144,7 +145,7 @@ func (s *Service) CreateAccount(ctx context.Context, input CreateAccountInput) (
 	}
 	if invalidator, ok := s.accounts.(accountCacheInvalidator); ok {
 		if err := invalidator.InvalidateAccountCache(ctx, record); err != nil {
-			return Account{}, err
+			logx.WithContext(ctx).Error("committed account create: cache invalidation failed")
 		}
 	}
 
