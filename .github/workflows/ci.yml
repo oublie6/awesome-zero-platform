@@ -87,6 +87,16 @@ jobs:
         run: go test -race -count=1 -p 1 -parallel 1 ./foundation/cache/... ./foundation/database/... ./foundation/httpmiddleware/... ./foundation/observability/... ./foundation/secureenvelope/... ./platform/identity/... ./platform/authn/... ./platform/authz/... ./platform/admin/... ./platform/realtime/...
       - name: Build
         run: make build
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.32.0
+      - name: Render standalone observability manifests
+        run: |
+          kubectl kustomize deploy/kubernetes-overlays/observability > /tmp/platform-core-observability.yaml
+          grep -q 'namespace: awesome-zero-platform-core' /tmp/platform-core-observability.yaml
+          grep -q 'claimName: jaeger-badger' /tmp/platform-core-observability.yaml
+          grep -q 'platform-core-candidate' /tmp/platform-core-observability.yaml
+          if grep -Eq 'namespace: awesome-zero-platform$|ser730417996259|hk-worker|doudizhu' /tmp/platform-core-observability.yaml; then exit 1; fi
       - name: Validate local Compose
         run: docker compose -f deploy/local/docker-compose.yml config >/dev/null
       - name: Test production HTTPS switch

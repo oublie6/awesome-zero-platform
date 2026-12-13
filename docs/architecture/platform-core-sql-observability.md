@@ -13,3 +13,7 @@ HTTP logs gain stable action/module/duration fields and route trace correlation,
 ## Evidence and rollback
 
 CI covers Go formatting, module parity, compilation, unit/race, real MySQL/Redis, Admin and runtime smoke tests. New regressions cover transaction outcomes/error redaction, Redis DB validation, metrics label bounds and collector duplication, HTTP log trace correlation and WebSocket message tracing. The candidate requires its own CI results and subsequent independent acceptance. Roll back by reverting the candidate on platform-core; no data migration or main change.
+
+## Casbin and exporter configuration checkpoint
+
+Casbin policy loading, ordinary mutations and version reads use sqlx over the same pool. Explicit clustered transactions and native Redis Pub/Sub semantics remain; transaction spans cover commit/rollback. APP_LOG_MODE=file with APP_LOG_PATH and APP_TELEMETRY_ENDPOINT opt into file logging and OTLP gRPC. No collector is needed in default deployments. The previous run failed formatting; candidate removes the extra trailing blank line and retains all gates. Real collector validation remains pending.

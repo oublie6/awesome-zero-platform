@@ -35,8 +35,8 @@ Establish the standalone platform-core branch without game code or game deployme
 ## Working State
 - Initial checkpoint d0f3eac: standalone boundary and all CI jobs passed (run 48756776842; ci/full success).
 - Migration candidate: go-zero SQL wrappers over existing DB pool, identity/Admin nontransactional SQL call paths, transaction tracing, Redis cache DB guard and slow log protection, bounded HTTP metric labels, native Redis pool metrics, access log fields and route trace correlation, WebSocket message spans. Existing account schema, authentication and transaction contracts preserved. Do not interpret this candidate as CI-qualified until its own CI passes.
-- Remaining: complete Redis native/managed integration without breaking nonzero DB or pool ownership, Casbin SQL/Redis migration, HTTP DSL/middleware, account linking and session revocation, Kubernetes observability and independent acceptance.
-- Verification: previous checkpoint CI success; current migration candidate static review only, CI pending.
+- Remaining: complete Redis native/managed integration without breaking nonzero DB or pool ownership, remaining Casbin Redis integration, HTTP DSL/middleware, account linking and session revocation, Kubernetes observability and independent acceptance.
+- Verification: b4e22b0 run 48766222447 failed formatting; integration, Admin and HPKE succeeded, runtime skipped. This candidate removes trailing blank line in accesslog and adds Casbin SQL/policy transaction tracing and opt-in logging/OTLP configuration; CI pending.
 
 ## Completion Report
 Not complete.

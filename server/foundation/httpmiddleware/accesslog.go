@@ -114,4 +114,3 @@ func clientAddress(r *http.Request) string {
 
 	return host
 }
-
