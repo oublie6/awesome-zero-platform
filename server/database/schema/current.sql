@@ -41,6 +41,28 @@ CREATE TABLE IF NOT EXISTS identity_password_credentials (
         ON DELETE RESTRICT
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS identity_external_subjects (
+    provider VARCHAR(32) NOT NULL,
+    subject_hmac BINARY(32) NOT NULL,
+    account_id CHAR(36) NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (provider, subject_hmac),
+    UNIQUE KEY uq_identity_external_provider_account (provider, account_id),
+    KEY idx_identity_external_account (account_id),
+    CONSTRAINT fk_identity_external_account FOREIGN KEY (account_id)
+        REFERENCES identity_accounts(account_id)
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS identity_external_pending (
+    token_digest BINARY(32) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    subject_hmac BINARY(32) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (token_digest),
+    KEY idx_identity_external_pending_expiry (expires_at)
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS authorization_casbin_rules (
     rule_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     rule_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -151,7 +173,7 @@ INSERT IGNORE INTO authorization_policy_state (policy_key, version)
 VALUES ('global', 1);
 
 INSERT INTO foundation_schema_meta (meta_key, meta_value)
-VALUES ('schema_version', '0008')
+VALUES ('schema_version', '0009')
 ON DUPLICATE KEY UPDATE
     meta_value = VALUES(meta_value),
     updated_at = CURRENT_TIMESTAMP(6);

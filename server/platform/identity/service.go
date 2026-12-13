@@ -2,7 +2,9 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -276,37 +278,98 @@ func (s *Service) DisableAccount(ctx context.Context, accountID string) (Account
 	return s.updateAccountStatus(ctx, accountID, StatusDisabled)
 }
 
-func (s *Service) VerifyPassword(ctx context.Context, accountID string, password string) error {
+// VerifyPasswordWithFingerprint returns a fingerprint of the exact credential
+// that authenticated the supplied password, without exposing the Argon2 hash.
+// If password reset races with session issuance, that old fingerprint will
+// no longer match the live credential at token-use time.
+func (s *Service) VerifyPasswordWithFingerprint(ctx context.Context, accountID, password string) (string, error) {
 	normalizedID, err := normalizeAccountID(accountID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := validatePasswordInput(password); err != nil {
-		return err
+	if err = validatePasswordInput(password); err != nil {
+		return "", err
 	}
-
 	account, err := s.GetAccountByIDFresh(ctx, normalizedID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if account.Status != StatusActive {
-		return ErrInvalidAccountState
+		return "", ErrInvalidAccountState
 	}
-
 	credential, err := s.credentials.GetPasswordCredentialByAccountID(ctx, normalizedID)
 	if err != nil {
-		return err
+		return "", err
 	}
-
 	ok, err := s.hasher.Verify(credential.Hash, password)
 	if err != nil {
-		return wrapIdentityError(ErrPersistence, err)
+		return "", wrapIdentityError(ErrPersistence, err)
 	}
 	if !ok {
-		return ErrInvalidCredentials
+		return "", ErrInvalidCredentials
 	}
+	return fingerprintCredential(credential.Hash), nil
+}
+func (s *Service) VerifyPassword(ctx context.Context, accountID, password string) error {
+	_, err := s.VerifyPasswordWithFingerprint(ctx, accountID, password)
+	return err
+}
 
-	return nil
+// CredentialFingerprint is queried afresh when authorizing a password
+// session. Redis sessions contain only this irreversible fingerprint.
+// CheckRealtimeAuthority deliberately bypasses account model caching.
+// The MySQL store validates the active account and all presented session
+// provenance in one committed-read statement. Any missing store support is
+// treated as unavailable, not as permission to reuse stale identity data.
+func (s *Service) CheckRealtimeAuthority(ctx context.Context, accountID, provider, subjectDigest, passwordFingerprint string) (bool, error) {
+	if s == nil {
+		return false, ErrPersistence
+	}
+	normalized, err := normalizeAccountID(accountID)
+	if err != nil {
+		return false, err
+	}
+	if (provider == "") != (subjectDigest == "") {
+		return false, nil
+	}
+	if provider != "" && provider != "wechat" {
+		return false, nil
+	}
+	for _, value := range []string{subjectDigest, passwordFingerprint} {
+		if value == "" {
+			continue
+		}
+		if len(value) != 64 {
+			return false, nil
+		}
+		decoded, err := hex.DecodeString(value)
+		if err != nil || hex.EncodeToString(decoded) != value {
+			return false, nil
+		}
+	}
+	checker, ok := s.accounts.(interface {
+		CheckRealtimeAuthority(context.Context, string, string, string, string) (bool, error)
+	})
+	if !ok {
+		return false, ErrPersistence
+	}
+	return checker.CheckRealtimeAuthority(ctx, normalized, provider, subjectDigest, passwordFingerprint)
+}
+
+func (s *Service) CredentialFingerprint(ctx context.Context, accountID string) (string, error) {
+	normalized, err := normalizeAccountID(accountID)
+	if err != nil {
+		return "", err
+	}
+	credential, err := s.credentials.GetPasswordCredentialByAccountID(ctx, normalized)
+	if err != nil {
+		return "", err
+	}
+	return fingerprintCredential(credential.Hash), nil
+}
+func fingerprintCredential(passwordHash string) string {
+	sum := sha256.Sum256([]byte(passwordHash))
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Service) ChangePassword(ctx context.Context, accountID, currentPassword, newPassword string) error {
