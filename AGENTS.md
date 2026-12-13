@@ -12,6 +12,10 @@ This branch, `platform-core`, is the independently deployable, reusable go-zero 
 - Configuration-driven Named Clients: typed maps by resource type and instance name; configure only needed instances, with explicit platform MySQL/Redis bindings. One owned resource/pool per configured instance; typed dependency injection; required versus optional resource health; deterministic initialization, rollback and idempotent reverse-order close. Do not build SQL dialect conversion, generic ORM, universal client protocol, reflection plugin system or cross-database transactions. Resource connection changes require restart in v1.
 - No speculative frameworks, generic dumping grounds or game-specific APIs. Preserve public contracts and security; document ownership, migration, rollback and verifiable behavior before implementation.
 
+## Simplicity and readability — mandatory design principle
+
+All designs, code changes, refactors and independent reviews MUST follow [05 — Simplicity and readability](docs/principles/05-simplicity-and-readability.md). Choose the simplest correct solution with explicit ownership and visible control flow. Prefer verified standard-library, go-zero and mature existing components over custom infrastructure when their semantics match. Do not trade correctness, security, recovery or test coverage for fewer lines of code. Any added complexity must have a concrete requirement and evidence; remove unnecessary indirection within the affected scope.
+
 ## Branch and execution workflow
 
 1. Read this file, `docs/goals/current.md` and its explicitly referenced documents; inspect relevant source and existing tests. Only execute the authorized goal. Do not rewrite historical reports.
