@@ -1,0 +1,27 @@
+Clusters:
+  - Input:
+      Kafka:
+        Name: platform-log-stash
+        Log:
+          Mode: console
+          Encoding: json
+        Brokers: ["log-kafka:9092"]
+        Topics: ["platform-logs"]
+        Group: platform-log-stash
+        Offset: first
+        Conns: 1
+        Consumers: 1
+        Processors: 2
+        MinBytes: 1
+        MaxBytes: 1048576
+    Filters:
+      - Action: remove_field
+        Fields: ["agent", "ecs", "input", "log", "host"]
+    Output:
+      ElasticSearch:
+        Hosts: ["http://elasticsearch:9200"]
+        Index: "awesome-logs-{{yyyy.MM.dd}}"
+        TimeZone: UTC
+        MaxChunkBytes: 1048576
+        Compress: false
+GracePeriod: 20s

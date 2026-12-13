@@ -1,0 +1,24 @@
+# Dedicated API application JSON files only. No Docker socket/host-wide mounts.
+filebeat.inputs:
+  - type: filestream
+    id: awesome-app-json
+    enabled: true
+    paths:
+      - /var/log/awesome/*.log
+    parsers:
+      - ndjson:
+          target: ""
+          add_error_key: true
+          overwrite_keys: false
+    fields:
+      serviceName: app-api
+    fields_under_root: true
+
+output.kafka:
+  hosts: ["log-kafka:9092"]
+  topic: platform-logs
+  required_acks: 1
+  compression: gzip
+  max_message_bytes: 1000000
+
+logging.level: info

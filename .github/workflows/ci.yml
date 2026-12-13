@@ -101,6 +101,13 @@ jobs:
           grep -q 'claimName: jaeger-badger' /tmp/platform-core-observability.yaml
           grep -q 'platform-core-candidate' /tmp/platform-core-observability.yaml
           if grep -Eq 'namespace: awesome-zero-platform$|ser730417996259|hk-worker|doudizhu' /tmp/platform-core-observability.yaml; then exit 1; fi
+      - name: Render buffered log manifests
+        run: |
+          kubectl kustomize deploy/kubernetes-overlays/observability-buffered > /tmp/platform-core-buffered.yaml
+          grep -q 'name: obs-filebeat-kafka' /tmp/platform-core-buffered.yaml
+          grep -q 'name: go-stash' /tmp/platform-core-buffered.yaml
+          grep -q 'name: log-kafka' /tmp/platform-core-buffered.yaml
+          grep -q 'output.kafka:' /tmp/platform-core-buffered.yaml
       - name: Validate local Compose
         run: docker compose -f deploy/local/docker-compose.yml config >/dev/null
       - name: Test production HTTPS switch
@@ -217,6 +224,14 @@ jobs:
         if: always()
         run: make deps-down
 
+  log_integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real buffered log pipeline
+        run: bash scripts/ci-log-pipeline.sh
+
   external_integration:
     needs: [unit]
     runs-on: ubuntu-latest
@@ -245,7 +260,7 @@ jobs:
 
   runtime:
     if: github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration, external_integration]
+    needs: [unit, secure_envelope, admin_web, integration, external_integration, log_integration]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -267,7 +282,7 @@ jobs:
 
   report:
     if: always() && github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration, external_integration, runtime]
+    needs: [unit, secure_envelope, admin_web, integration, external_integration, log_integration, runtime]
     runs-on: ubuntu-latest
     steps:
       - name: Publish full verification status
@@ -280,6 +295,7 @@ jobs:
               adminWeb: '${{ needs.admin_web.result }}',
               integration: '${{ needs.integration.result }}',
               externalIntegration: '${{ needs.external_integration.result }}',
+              logIntegration: '${{ needs.log_integration.result }}',
               runtime: '${{ needs.runtime.result }}'
             };
             const success = Object.values(results).every(result => result === 'success');

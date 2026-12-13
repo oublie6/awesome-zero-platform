@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: go-stash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: go-stash
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: go-stash
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: go-stash
+          # Build and publish deploy/go-stash/Dockerfile to your registry first.
+          image: ghcr.io/oublie6/awesome-zero-platform/go-stash:v1.2.0
+          imagePullPolicy: IfNotPresent
+          args: ["-f", "/etc/go-stash/config.yaml"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/go-stash
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: obs-go-stash

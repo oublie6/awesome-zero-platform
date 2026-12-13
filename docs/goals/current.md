@@ -62,3 +62,7 @@ Run 49077611674 integration job 150965125170 generated the actual Go 1.25.8 tidy
 ## CI configuration repair
 
 Run 49078304574 failed unit and integration at TestNamedResourcesBindPlatformAndCloseAll: conf.Load invokes Config.Validate before named resources are normalized. Decode into a defined method-free config type, then retain application Prepare, environment, ResolveResources and full Validate. Prepare singleton defaults only in legacy mode and reject mixed definitions including address-only overrides. Added regression for mixed mode. Candidate CI pending.
+
+## Buffered log pipeline candidate
+
+Added an opt-in Kustomize overlay and independent upstream go-stash v1.2.0 image recipe. Filebeat -> dedicated Kafka -> go-stash -> existing ES/Kibana; direct Filebeat -> ES remains default. Real synthetic log test added to ci/full, including trace/span and serviceName. No application business code or dependency changes. Private development only; image publication, ES 9 compatibility and full CI pending. No production deployment. Upstream bulk failure handling does not guarantee lossless delivery.
