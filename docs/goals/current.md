@@ -48,3 +48,7 @@ Not complete.
 ## External resource candidate
 
 f8edfea CI 49076905433 failed new named startup test because Readiness/Startup sections were omitted from fixture. Both sections added. External database adapters, Kafka producers, Nacos SDK naming/config/watch/registration, HTTP guarded discovery transport and named-resource wiring now added to candidate. New upstream module dependencies require go mod tidy with pinned toolchain; exact go.sum is not fabricated. The CI diff must be applied and gates rerun. Go formatting/compilation, actual server interoperability, optional recovery and all external integration checks remain pending. Baseline PC-0001 remains in progress; identity linking/session revocation, REST DSL, managed Redis lifecycle, go-stash and independent acceptance are still outstanding. No deployment or main changes.
+
+## External integration and lock checkpoint
+
+Run 49077611674 integration job 150965125170 generated the actual Go 1.25.8 tidy diff and failed the lock parity gate. Both go.mod and go.sum were reconstructed from that diff with all source context and hunk lengths checked. Add disposable PostgreSQL, Kafka and Nacos services and real client integration tests to ci/full. No external production connection or deployment. Driver integration, SDK freshness, all test outcomes and Java fixture still require evidence.
