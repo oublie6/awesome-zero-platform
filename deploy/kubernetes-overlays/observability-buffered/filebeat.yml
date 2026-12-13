@@ -3,6 +3,9 @@ filebeat.inputs:
   - type: filestream
     id: awesome-app-json
     enabled: true
+    # Filebeat 9 defaults to 1024 bytes; low-volume application logs may
+    # never reach that threshold. Keep fingerprint identity, use 64 bytes.
+    prospector.scanner.fingerprint.length: 64
     paths:
       - /var/log/awesome/*.log
     parsers:

@@ -25,3 +25,5 @@ tolerance. A log backend outage must not block application startup.
 The CI smoke test uses actual Filebeat, Kafka, go-stash and ES with synthetic
 logs; it verifies content, serviceName, trace and span. No business code
 changes or cluster deployment. ES 9 interoperability is pending real CI.
+
+Filebeat uses a 64-byte file fingerprint rather than the default 1024-byte threshold so short log files can be collected. Files shorter than 64 bytes still wait; files sharing identical initial bytes can collide. Changing fingerprint parameters on existing installations can cause re-ingestion; plan the registry/offset migration and possible duplicate logs before rolling out. No business-code changes.

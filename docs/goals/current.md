@@ -66,3 +66,7 @@ Run 49078304574 failed unit and integration at TestNamedResourcesBindPlatformAnd
 ## Buffered log pipeline candidate
 
 Added an opt-in Kustomize overlay and independent upstream go-stash v1.2.0 image recipe. Filebeat -> dedicated Kafka -> go-stash -> existing ES/Kibana; direct Filebeat -> ES remains default. Real synthetic log test added to ci/full, including trace/span and serviceName. No application business code or dependency changes. Private development only; image publication, ES 9 compatibility and full CI pending. No production deployment. Upstream bulk failure handling does not guarantee lossless delivery.
+
+## CI #1685 repair checkpoint
+
+Run 49080110430: unit, MySQL/Redis integration, Admin and HPKE passed; PostgreSQL and Kafka passed; Nacos failed initial configuration retrieval after successful real registration/discovery/HTTP; log job failed because Filebeat never harvested the short file (default 1024-byte fingerprint threshold). Runtime skipped. Add bounded missing-config reads, separate invalid vs unavailable errors, raw-string validation parity, real read visibility and invalid-update/recovery assertions. The precise Nacos failure subtype was hidden by the old error; retry is not a confirmed diagnosis. Both Filebeat modes use 64-byte fingerprints with documented collision/replay tradeoffs. Retain a sub-1024-byte end-to-end fixture and improve synthetic-only failure diagnostics. No business log integration code, dependency changes or deployment. Candidate CI pending.

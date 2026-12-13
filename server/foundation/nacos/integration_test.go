@@ -106,13 +106,21 @@ func TestExternalNacosReal(t *testing.T) {
 	type settings struct {
 		Limit int
 	}
-	param := vo.ConfigParam{DataId: name, Group: group, Content: `{"Limit":1}`}
+	param := vo.ConfigParam{DataId: name, Group: group, Type: "json", Content: `{"Limit":1}`}
 	if ok, err := c.config.PublishConfig(param); err != nil || !ok {
 		t.Fatal("publish initial Nacos config failed")
 	}
 	defer c.config.DeleteConfig(param)
+	// Publication acknowledgement does not establish read visibility. Verify
+	// the real server exposes the exact fixture before testing the adapter.
+	until(t, 20*time.Second, func() bool {
+		raw, err := c.config.GetConfig(param)
+		return err == nil && raw == param.Content
+	})
+	var rejected atomic.Bool
 	center, unsubscribe, err := NewConfigCenter[settings](c, name, group, "json", func(s settings) error {
 		if s.Limit < 1 {
+			rejected.Store(true)
 			return fmt.Errorf("invalid limit")
 		}
 		return nil
@@ -121,6 +129,9 @@ func TestExternalNacosReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
+	if s, err := center.GetConfig(); err != nil || s.Limit != 1 {
+		t.Fatal("initial Nacos configuration did not match published value")
+	}
 	param.Content = `{"Limit":2}`
 	if ok, err := c.config.PublishConfig(param); err != nil || !ok {
 		t.Fatal("publish Nacos update failed")
@@ -133,10 +144,18 @@ func TestExternalNacosReal(t *testing.T) {
 	if ok, err := c.config.PublishConfig(param); err != nil || !ok {
 		t.Fatal("publish invalid Nacos update failed")
 	}
-	time.Sleep(2 * time.Second)
+	until(t, 45*time.Second, rejected.Load)
 	if s, err := center.GetConfig(); err != nil || s.Limit != 2 {
 		t.Fatal("invalid Nacos update replaced last-good snapshot")
 	}
+	param.Content = `{"Limit":3}`
+	if ok, err := c.config.PublishConfig(param); err != nil || !ok {
+		t.Fatal("publish recovery Nacos update failed")
+	}
+	until(t, 45*time.Second, func() bool {
+		s, err := center.GetConfig()
+		return err == nil && s.Limit == 3
+	})
 	if err := reg.Close(); err != nil {
 		t.Fatal(err)
 	}

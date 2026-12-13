@@ -2,7 +2,10 @@ package nacos
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	configurator "github.com/zeromicro/go-zero/core/configcenter"
@@ -97,18 +100,15 @@ func NewConfigCenter[T any](c *Client, dataID, group, format string, validate fu
 	if c == nil || c.config == nil || dataID == "" || group == "" || validate == nil {
 		return nil, nil, fmt.Errorf("invalid Nacos configuration center")
 	}
-	load, ok := configurator.Unmarshaler(format)
-	if !ok {
-		return nil, nil, fmt.Errorf("invalid Nacos configuration format")
-	}
-	valid := func(raw string) bool {
-		var value T
-		return raw != "" && load([]byte(raw), &value) == nil && validate(value) == nil
+	format = strings.ToLower(strings.TrimSpace(format))
+	valid, err := configValidator(format, validate)
+	if err != nil {
+		return nil, nil, err
 	}
 	param := vo.ConfigParam{DataId: dataID, Group: group}
-	raw, err := c.config.GetConfig(param)
-	if err != nil || !valid(raw) {
-		return nil, nil, fmt.Errorf("initial Nacos configuration invalid or unavailable")
+	raw, err := readInitialConfig(c.config, param, valid, 5, 200*time.Millisecond)
+	if err != nil {
+		return nil, nil, err
 	}
 	sub := &validatedSubscriber{client: c.config, param: param, value: raw, validate: valid}
 	center, err := configurator.NewConfigCenter[T](configurator.Config{Type: format, Log: false}, sub)
@@ -117,4 +117,59 @@ func NewConfigCenter[T any](c *Client, dataID, group, format string, validate fu
 		return nil, nil, fmt.Errorf("initialize Nacos configuration center failed")
 	}
 	return center, sub.Close, nil
+}
+
+// Match the pinned go-zero Configurator decoding semantics, including raw
+// strings. Do not accept a type the framework cannot represent.
+func configValidator[T any](format string, validate func(T) error) (func(string) bool, error) {
+	load, ok := configurator.Unmarshaler(format)
+	if !ok || validate == nil {
+		return nil, fmt.Errorf("invalid Nacos configuration format or validator")
+	}
+	var zero T
+	typ := reflect.TypeOf(zero)
+	if typ == nil {
+		return nil, fmt.Errorf("unsupported Nacos configuration type")
+	}
+	switch typ.Kind() {
+	case reflect.String:
+		if _, ok := any("").(T); !ok {
+			return nil, fmt.Errorf("unsupported Nacos configuration type")
+		}
+	case reflect.Struct, reflect.Array, reflect.Slice:
+	default:
+		return nil, fmt.Errorf("unsupported Nacos configuration type")
+	}
+	return func(raw string) bool {
+		if strings.TrimSpace(raw) == "" {
+			return false
+		}
+		var value T
+		if typ.Kind() == reflect.String {
+			value = any(raw).(T)
+		} else if err := load([]byte(raw), &value); err != nil {
+			return false
+		}
+		return validate(value) == nil
+	}, nil
+}
+
+// Nacos may acknowledge publication before its query cache is refreshed.
+// Retry only missing/unavailable reads. A nonempty invalid configuration
+// fails immediately; never start from an unvalidated or stale local snapshot.
+// The SDK controls individual RPC deadlines, and the attempt count is bounded.
+func readInitialConfig(reader configReader, param vo.ConfigParam, valid func(string) bool, attempts int, delay time.Duration) (string, error) {
+	for i := 0; i < attempts; i++ {
+		raw, err := reader.GetConfig(param)
+		if err == nil && strings.TrimSpace(raw) != "" {
+			if !valid(raw) {
+				return "", fmt.Errorf("initial Nacos configuration failed validation")
+			}
+			return raw, nil
+		}
+		if i+1 < attempts {
+			time.Sleep(delay)
+		}
+	}
+	return "", fmt.Errorf("initial Nacos configuration unavailable after bounded reads")
 }
