@@ -118,7 +118,7 @@ func New(name string, cfg Config, resolver Resolver) (*Client, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   cfg.Timeout,
 		ResponseHeaderTimeout: cfg.Timeout,
-		TLSClientConfig:      &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()},
 	}
 	guard := &originTransport{base: u, transport: tr, resolver: resolver}
 	for _, raw := range cfg.AllowedCIDRs {
