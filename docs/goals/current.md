@@ -58,3 +58,7 @@ Run 49077611674 integration job 150965125170 generated the actual Go 1.25.8 tidy
 - Candidate 8ba665f migrates standalone account linking, credential fingerprint checks, WeChat verification, epoch-based session revocation, realtime revocation and fixed route inventory; schema 0009 contains two additive generic identity tables. No game schema or routes. Fixed route source parity checked (48 routes); CI parser and parity gate added. See docs/architecture/identity-migration.md.
 - 65b7b77 added disposable external dependency tests; 2849dbc repaired workflow YAML. Run 49077959740 reached gofmt and failed on a single HTTP transport alignment; 173240a applies the exact patch. New candidate CI is unverified.
 - Outstanding: exact-head full CI including actual PostgreSQL/Kafka/Nacos, vendor-authorized DM8 driver plus live database test, Spring Cloud bidirectional interoperability, Kafka consumer/authenticated producer, safe Redis model-cache integration, go-stash path, complete production/runtime and independent Codex acceptance. Do not mark completed based on source-only migration.
+
+## CI configuration repair
+
+Run 49078304574 failed unit and integration at TestNamedResourcesBindPlatformAndCloseAll: conf.Load invokes Config.Validate before named resources are normalized. Decode into a defined method-free config type, then retain application Prepare, environment, ResolveResources and full Validate. Prepare singleton defaults only in legacy mode and reject mixed definitions including address-only overrides. Added regression for mixed mode. Candidate CI pending.

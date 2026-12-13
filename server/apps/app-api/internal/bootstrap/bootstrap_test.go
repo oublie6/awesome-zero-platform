@@ -582,3 +582,30 @@ Startup:
 		t.Fatal("named pools not closed exactly once")
 	}
 }
+
+func TestNamedResourcesRejectLegacyConfiguration(t *testing.T) {
+	raw := strings.Split(runtimeConfig(reservePort(t), false, false), "MySQL:")[0] + `Resources:
+  MySQL:
+    platform:
+      Addr: 127.0.0.1:3306
+      Database: platform_db
+      User: app
+      Password: test-only-password
+  Redis:
+    session:
+      Addr: 127.0.0.1:6379
+Platform:
+  Database: platform
+  SessionRedis: session
+  CacheRedis: session
+MySQL:
+  Addr: 127.0.0.1:3307
+`
+	app, err := New(writeConfig(t, raw))
+	if app != nil {
+		app.Stop()
+	}
+	if err == nil || !strings.Contains(err.Error(), "legacy MySQL/Redis and named Resources cannot be combined") {
+		t.Fatalf("expected conflicting configuration error, got %v", err)
+	}
+}

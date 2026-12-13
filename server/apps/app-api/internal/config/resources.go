@@ -20,8 +20,7 @@ func (c *Config) ResolveResources() (resources.Config, resources.Bindings, error
 	named := c.NamedResources()
 	spec, bindings := c.Resources, c.Platform
 	if named {
-		if c.MySQL.Database != "" || c.MySQL.User != "" || c.MySQL.Password != "" || c.MySQL.PasswordEnv != "" ||
-			c.Redis.Addr != "" || c.Redis.Username != "" || c.Redis.Password != "" || c.Redis.PasswordEnv != "" {
+		if c.MySQL != (database.Config{}) || c.Redis != (cache.Config{}) {
 			return resources.Config{}, resources.Bindings{}, fmt.Errorf("legacy MySQL/Redis and named Resources cannot be combined")
 		}
 	} else {

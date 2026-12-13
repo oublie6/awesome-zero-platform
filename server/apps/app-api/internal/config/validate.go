@@ -83,12 +83,14 @@ func (c *Config) Prepare() {
 			c.Observability.Metrics.Namespace = "awesome_zero_platform"
 		}
 	}
-	c.MySQL.Prepare()
-	c.Redis.Prepare()
-	c.MySQL.StartupTimeout = c.Startup.ConnectivityTimeout
-	c.Redis.StartupTimeout = c.Startup.ConnectivityTimeout
-	c.MySQL.ReadinessTimeout = c.Readiness.Timeout
-	c.Redis.ReadinessTimeout = c.Readiness.Timeout
+	if !c.NamedResources() {
+		c.MySQL.Prepare()
+		c.Redis.Prepare()
+		c.MySQL.StartupTimeout = c.Startup.ConnectivityTimeout
+		c.Redis.StartupTimeout = c.Startup.ConnectivityTimeout
+		c.MySQL.ReadinessTimeout = c.Readiness.Timeout
+		c.Redis.ReadinessTimeout = c.Readiness.Timeout
+	}
 }
 
 func (c Config) Validate() error {

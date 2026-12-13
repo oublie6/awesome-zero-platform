@@ -32,7 +32,6 @@ import (
 	"github.com/oublie6/awesome-zero-platform/server/platform/authz/adapter/casbinmysql"
 	"github.com/oublie6/awesome-zero-platform/server/platform/identity"
 	"github.com/oublie6/awesome-zero-platform/server/platform/realtime"
-	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/rest"
 	restrouter "github.com/zeromicro/go-zero/rest/router"
 )
@@ -57,8 +56,8 @@ type App struct {
 func New(configFile string) (*App, error) {
 	ctx := context.Background()
 
-	var cfg config.Config
-	if err := conf.Load(configFile, &cfg); err != nil {
+	cfg, err := config.Load(configFile)
+	if err != nil {
 		return nil, fmt.Errorf("load config %q: %w", configFile, err)
 	}
 
