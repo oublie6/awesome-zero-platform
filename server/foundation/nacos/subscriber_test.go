@@ -120,7 +120,7 @@ type scheduledReader struct {
 
 func (r scheduledReader) GetConfig(p vo.ConfigParam) (string, error) { return r.get(p) }
 func (r scheduledReader) ListenConfig(p vo.ConfigParam) error        { return r.listen(p) }
-func (r scheduledReader) CancelListenConfig(p vo.ConfigParam) error { return r.cancel(p) }
+func (r scheduledReader) CancelListenConfig(p vo.ConfigParam) error  { return r.cancel(p) }
 
 func TestCatchupReadCannotOverwriteWatch(t *testing.T) {
 	for _, update := range []string{"v2", "invalid", "v0"} {
