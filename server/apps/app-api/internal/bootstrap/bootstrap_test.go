@@ -557,6 +557,10 @@ Platform:
   Database: platform
   SessionRedis: session
   CacheRedis: cache
+Readiness:
+  Timeout: 2s
+Startup:
+  ConnectivityTimeout: 3s
 `
 	app, err := New(writeConfig(t, raw))
 	if err != nil {

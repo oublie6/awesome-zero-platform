@@ -1,0 +1,71 @@
+# Example only. Merge with normal app config and supply required credentials.
+Resources:
+  MySQL:
+    platform:
+      Addr: mysql:3306
+      Database: awesome_zero_platform
+      User: app
+      PasswordEnv: PLATFORM_MYSQL_PASSWORD
+      ParseTime: true
+  Redis:
+    session:
+      Addr: redis:6379
+      DB: 1
+      PasswordEnv: SESSION_REDIS_PASSWORD
+    cache:
+      Addr: redis:6379
+      DB: 0
+      PasswordEnv: CACHE_REDIS_PASSWORD
+  PostgreSQL:
+    analytics:
+      DataSourceEnv: ANALYTICS_PG_DSN
+      Optional: true
+  # DM requires the vendor driver to be registered in the consuming build.
+  # DM:
+  #   legacy:
+  #     DataSourceEnv: LEGACY_DM_DSN
+  Kafka:
+    events:
+      Brokers: ["kafka:9092"]
+      Topic: platform-events
+      Optional: true
+  Nacos:
+    internal:
+      Servers:
+        - Host: nacos
+          Port: 8848
+      NamespaceID: production
+      UsernameEnv: NACOS_USERNAME
+      PasswordEnv: NACOS_PASSWORD
+      ConfigEnabled: true
+      Optional: true
+  HTTP:
+    java-user:
+      BaseURL: http://user-service
+      Nacos: internal
+      ServiceName: user-service
+      Group: DEFAULT_GROUP
+      AllowedCIDRs: ["10.0.0.0/8"]
+      Timeout: 5s
+      RefreshInterval: 2s
+      MaxStaleness: 30s
+      Optional: true
+    external-api:
+      BaseURL: https://api.example.com
+      Timeout: 5s
+      Optional: true
+Platform:
+  Database: platform
+  SessionRedis: session
+  CacheRedis: cache
+  # Registration is opt-in; use reachable deployment-specific IP and port.
+  # Registration:
+  #   Nacos: internal
+  #   ServiceName: go-platform
+  #   Group: DEFAULT_GROUP
+  #   AdvertiseIP: 10.0.0.10
+  #   AdvertisePort: 8888
+Readiness:
+  Timeout: 2s
+Startup:
+  ConnectivityTimeout: 3s

@@ -3,8 +3,11 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/oublie6/awesome-zero-platform/server/apps/app-api/internal/adminhttp"
 	"github.com/oublie6/awesome-zero-platform/server/apps/app-api/internal/config"
@@ -14,6 +17,7 @@ import (
 	"github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/httpmiddleware"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/nacos"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/observability"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/readiness"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/resources"
@@ -39,14 +43,15 @@ var (
 )
 
 type App struct {
-	Config   config.Config
-	server   *rest.Server
-	mysql    database.Handle
-	redis    cache.Handle
-	authz    *casbinmysql.Engine
-	realtime *realtime.Hub
-	stopOnce sync.Once
-	owned    *resources.Resources
+	Config    config.Config
+	server    *rest.Server
+	mysql     database.Handle
+	redis     cache.Handle
+	authz     *casbinmysql.Engine
+	realtime  *realtime.Hub
+	stopOnce  sync.Once
+	owned     *resources.Resources
+	registrar *nacos.Registrar
 }
 
 func New(configFile string) (*App, error) {
@@ -283,19 +288,68 @@ func New(configFile string) (*App, error) {
 		server.AddRoutes([]rest.Route{{Method: http.MethodGet, Path: cfg.Observability.Metrics.Path, Handler: metrics.Handler().ServeHTTP}})
 	}
 
+	var registrar *nacos.Registrar
+	if bindings.Registration.Enabled() {
+		registry, err := owned.Nacos(bindings.Registration.Nacos)
+		if err != nil {
+			closeResources()
+			return nil, err
+		}
+		host := cfg.Host
+		if host == "0.0.0.0" || host == "" {
+			host = "127.0.0.1"
+		} else if host == "::" {
+			host = "::1"
+		}
+		// Advertise only after the actual listener and readiness endpoint work.
+		// This first registration mode is for plain HTTP REST listeners.
+		if cfg.CertFile != "" || cfg.KeyFile != "" {
+			closeResources()
+			return nil, fmt.Errorf("Nacos registration requires a plain HTTP REST listener")
+		}
+		healthURL := "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.Port)) + "/health/ready"
+		probeClient := &http.Client{
+			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+			Timeout:   cfg.Readiness.Timeout + time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		registrar, err = registry.NewRegistrar(bindings.Registration, func(ctx context.Context) bool {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+			if err != nil {
+				return false
+			}
+			resp, err := probeClient.Do(req)
+			if err != nil {
+				return false
+			}
+			resp.Body.Close()
+			return resp.StatusCode == http.StatusOK
+		})
+		if err != nil {
+			closeResources()
+			return nil, err
+		}
+	}
+
 	return &App{
-		Config:   cfg,
-		server:   server,
-		mysql:    mysqlResource,
-		redis:    redisClient,
-		authz:    authorizationEngine,
-		realtime: realtimeHub,
-		owned:    owned,
+		Config:    cfg,
+		server:    server,
+		mysql:     mysqlResource,
+		redis:     redisClient,
+		authz:     authorizationEngine,
+		realtime:  realtimeHub,
+		owned:     owned,
+		registrar: registrar,
 	}, nil
 }
 
 func (a *App) Start() {
 	fmt.Printf("Starting server at %s:%d...\n", a.Config.Host, a.Config.Port)
+	if a.registrar != nil {
+		a.registrar.Start()
+	}
 	a.server.Start()
 }
 
@@ -304,6 +358,11 @@ func (a *App) Stop() {
 		return
 	}
 	a.stopOnce.Do(func() {
+		if a.registrar != nil {
+			if err := a.registrar.Close(); err != nil {
+				fmt.Println("Nacos deregistration failed; closing ephemeral SDK session")
+			}
+		}
 		if a.realtime != nil {
 			_ = a.realtime.Close(context.Background())
 		}

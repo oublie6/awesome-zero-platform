@@ -9,7 +9,8 @@ import (
 )
 
 func (c Config) NamedResources() bool {
-	return c.Resources.Configured() || c.Platform != (resources.Bindings{})
+	return c.Resources.Configured() || c.Platform.Database != "" || c.Platform.SessionRedis != "" ||
+		c.Platform.CacheRedis != "" || c.Platform.Registration.Enabled()
 }
 
 // ResolveResources keeps the singleton configuration compatible while named

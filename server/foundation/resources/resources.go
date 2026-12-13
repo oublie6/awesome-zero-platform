@@ -9,9 +9,13 @@ import (
 
 	"github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/httpclient"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/kafka"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/nacos"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/readiness"
 	"github.com/redis/go-redis/v9"
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
+	"github.com/zeromicro/go-zero/rest/httpc"
 )
 
 type Openers struct {
@@ -24,7 +28,12 @@ type Openers struct {
 type Resources struct {
 	mysql     map[string]database.Handle
 	sql       map[string]sqlx.SqlConn
+	dm        map[string]sqlx.SqlConn
+	postgres  map[string]sqlx.SqlConn
 	redis     map[string]cache.Handle
+	kafka     map[string]*kafka.Client
+	nacos     map[string]*nacos.Client
+	http      map[string]*httpclient.Client
 	probes    []readiness.Probe
 	closers   []func() error
 	closed    atomic.Bool
@@ -44,9 +53,14 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 		openers.Redis = cache.Open
 	}
 	r := &Resources{
-		mysql: make(map[string]database.Handle),
-		sql:   make(map[string]sqlx.SqlConn),
-		redis: make(map[string]cache.Handle),
+		mysql:    make(map[string]database.Handle),
+		sql:      make(map[string]sqlx.SqlConn),
+		dm:       make(map[string]sqlx.SqlConn),
+		postgres: make(map[string]sqlx.SqlConn),
+		redis:    make(map[string]cache.Handle),
+		kafka:    make(map[string]*kafka.Client),
+		nacos:    make(map[string]*nacos.Client),
+		http:     make(map[string]*httpclient.Client),
 	}
 	fail := func(kind, name string) (*Resources, error) {
 		_ = r.Close()
@@ -80,6 +94,36 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 			r.probes = append(r.probes, probe{name: label, ping: h.Ping})
 		}
 	}
+	for _, name := range sortedKeys(cfg.DM) {
+		if ctx.Err() != nil {
+			return fail("dm", name)
+		}
+		item := cfg.DM[name]
+		h, err := database.OpenDM(ctx, item)
+		if err != nil {
+			return fail("dm", name)
+		}
+		r.dm[name] = h.SqlConn()
+		r.closers = append(r.closers, h.Close)
+		if !item.Optional {
+			r.probes = append(r.probes, probe{name: "dm/" + name, ping: h.Ping})
+		}
+	}
+	for _, name := range sortedKeys(cfg.PostgreSQL) {
+		if ctx.Err() != nil {
+			return fail("postgresql", name)
+		}
+		item := cfg.PostgreSQL[name]
+		h, err := database.OpenPostgreSQL(ctx, item)
+		if err != nil {
+			return fail("postgresql", name)
+		}
+		r.postgres[name] = h.SqlConn()
+		r.closers = append(r.closers, h.Close)
+		if !item.Optional {
+			r.probes = append(r.probes, probe{name: "postgresql/" + name, ping: h.Ping})
+		}
+	}
 	for _, name := range sortedKeys(cfg.Redis) {
 		if ctx.Err() != nil {
 			return fail("redis", name)
@@ -100,6 +144,67 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 				label = "redis"
 			}
 			r.probes = append(r.probes, probe{name: label, ping: h.Ping})
+		}
+	}
+	for _, name := range sortedKeys(cfg.Kafka) {
+		if ctx.Err() != nil {
+			return fail("kafka", name)
+		}
+		item := cfg.Kafka[name]
+		h, err := kafka.Open(ctx, item)
+		if err != nil {
+			return fail("kafka", name)
+		}
+		r.kafka[name] = h
+		r.closers = append(r.closers, h.Close)
+		if !item.Optional {
+			r.probes = append(r.probes, probe{name: "kafka/" + name, ping: h.Ping})
+		}
+	}
+	for _, name := range sortedKeys(cfg.Nacos) {
+		if ctx.Err() != nil {
+			return fail("nacos", name)
+		}
+		item := cfg.Nacos[name]
+		h, err := nacos.Open(ctx, item)
+		if err != nil {
+			return fail("nacos", name)
+		}
+		r.nacos[name] = h
+		r.closers = append(r.closers, h.Close)
+		if !item.Optional {
+			r.probes = append(r.probes, probe{name: "nacos/" + name, ping: h.Ping})
+		}
+	}
+	for _, name := range sortedKeys(cfg.HTTP) {
+		if ctx.Err() != nil {
+			return fail("http", name)
+		}
+		item := cfg.HTTP[name]
+		var resolver httpclient.Resolver
+		if item.Nacos != "" {
+			resolver, err = r.nacos[item.Nacos].NewResolver(nacos.Discovery{
+				ServiceName: item.ServiceName, Group: item.Group, Cluster: item.Cluster,
+				RefreshInterval: item.RefreshInterval, MaxStaleness: item.MaxStaleness,
+			})
+			if err != nil {
+				return fail("http", name)
+			}
+		}
+		h, err := httpclient.New(name, item, resolver)
+		if err != nil {
+			if resolver != nil {
+				_ = resolver.Close()
+			}
+			return fail("http", name)
+		}
+		r.http[name] = h
+		r.closers = append(r.closers, h.Close)
+		if !item.Optional {
+			if err := h.Ping(ctx); err != nil {
+				return fail("http", name)
+			}
+			r.probes = append(r.probes, probe{name: "http/" + name, ping: h.Ping})
 		}
 	}
 	return r, nil
@@ -144,6 +249,20 @@ func (r *Resources) MySQL(name string) (sqlx.SqlConn, error) {
 	return conn, nil
 }
 
+func (r *Resources) DM(name string) (sqlx.SqlConn, error) {
+	if r == nil || r.closed.Load() || r.dm[name] == nil {
+		return nil, fmt.Errorf("DM resource unavailable")
+	}
+	return r.dm[name], nil
+}
+
+func (r *Resources) PostgreSQL(name string) (sqlx.SqlConn, error) {
+	if r == nil || r.closed.Load() || r.postgres[name] == nil {
+		return nil, fmt.Errorf("PostgreSQL resource unavailable")
+	}
+	return r.postgres[name], nil
+}
+
 // Redis retains native pool and DB selection semantics. go-zero model cache
 // remains a separate adapter for supported DB 0 operations.
 func (r *Resources) Redis(name string) (*redis.Client, error) {
@@ -155,6 +274,29 @@ func (r *Resources) Redis(name string) (*redis.Client, error) {
 		return nil, fmt.Errorf("Redis client unavailable")
 	}
 	return h.Client(), nil
+}
+
+func (r *Resources) Kafka(name string) (kafka.Producer, error) {
+	if r == nil || r.closed.Load() || r.kafka[name] == nil {
+		return nil, fmt.Errorf("Kafka producer unavailable")
+	}
+	return r.kafka[name], nil
+}
+
+// Nacos is a borrowed SDK adapter for application assembly and config-center
+// initialization. The resource owner closes it after its consumers stop.
+func (r *Resources) Nacos(name string) (*nacos.Client, error) {
+	if r == nil || r.closed.Load() || r.nacos[name] == nil {
+		return nil, fmt.Errorf("Nacos resource unavailable")
+	}
+	return r.nacos[name], nil
+}
+
+func (r *Resources) HTTP(name string) (httpc.Service, error) {
+	if r == nil || r.closed.Load() || r.http[name] == nil {
+		return nil, fmt.Errorf("HTTP resource unavailable")
+	}
+	return r.http[name].Service(), nil
 }
 
 // Ping probes even optional resources. The caller supplies a bounded context.

@@ -54,7 +54,7 @@ jobs:
         if: failure() && steps.formatting.outcome == 'failure'
         run: |
           make fmt
-          git diff -- server > gofmt.patch
+          git diff -- server | tee gofmt.patch
           mkdir -p formatted-source
           git diff --name-only -- server | while IFS= read -r path; do
             mkdir -p "formatted-source/$(dirname "$path")"
@@ -84,7 +84,7 @@ jobs:
           path: unit-tests.log
       - name: Security and Admin race tests
         working-directory: server
-        run: go test -race -count=1 -p 1 -parallel 1 ./foundation/cache/... ./foundation/database/... ./foundation/resources/... ./foundation/httpmiddleware/... ./foundation/observability/... ./foundation/secureenvelope/... ./platform/identity/... ./platform/authn/... ./platform/authz/... ./platform/admin/... ./platform/realtime/...
+        run: go test -race -count=1 -p 1 -parallel 1 ./foundation/cache/... ./foundation/database/... ./foundation/resources/... ./foundation/httpclient/... ./foundation/nacos/... ./foundation/kafka/... ./foundation/httpmiddleware/... ./foundation/observability/... ./foundation/secureenvelope/... ./platform/identity/... ./platform/authn/... ./platform/authz/... ./platform/admin/... ./platform/realtime/...
       - name: Build
         run: make build
       - uses: azure/setup-kubectl@v4

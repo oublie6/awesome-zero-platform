@@ -9,23 +9,32 @@ import (
 
 	"github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/httpclient"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/kafka"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/nacos"
 )
 
 const DefaultName = "platform"
 
 type Config struct {
-	MySQL map[string]database.Config `json:",optional"`
-	Redis map[string]cache.Config    `json:",optional"`
+	MySQL      map[string]database.Config           `json:",optional"`
+	DM         map[string]database.DMConfig         `json:",optional"`
+	PostgreSQL map[string]database.PostgreSQLConfig `json:",optional"`
+	Redis      map[string]cache.Config              `json:",optional"`
+	Kafka      map[string]kafka.Config              `json:",optional"`
+	Nacos      map[string]nacos.Config              `json:",optional"`
+	HTTP       map[string]httpclient.Config         `json:",optional"`
 }
 
 type Bindings struct {
-	Database     string `json:",optional"`
-	SessionRedis string `json:",optional"`
-	CacheRedis   string `json:",optional"`
+	Database     string             `json:",optional"`
+	SessionRedis string             `json:",optional"`
+	CacheRedis   string             `json:",optional"`
+	Registration nacos.Registration `json:",optional"`
 }
 
 func (c Config) Configured() bool {
-	return len(c.MySQL) != 0 || len(c.Redis) != 0
+	return len(c.MySQL)+len(c.Redis)+len(c.DM)+len(c.PostgreSQL)+len(c.Kafka)+len(c.Nacos)+len(c.HTTP) != 0
 }
 
 var validName = regexp.MustCompile("^[a-z][a-z0-9_-]{0,63}$")
@@ -58,8 +67,13 @@ func password(value, env string) (string, error) {
 // is opened. Do not log the returned configuration: it contains credentials.
 func (c Config) Prepare(b Bindings) (Config, error) {
 	out := Config{
-		MySQL: make(map[string]database.Config, len(c.MySQL)),
-		Redis: make(map[string]cache.Config, len(c.Redis)),
+		MySQL:      make(map[string]database.Config, len(c.MySQL)),
+		DM:         make(map[string]database.DMConfig, len(c.DM)),
+		PostgreSQL: make(map[string]database.PostgreSQLConfig, len(c.PostgreSQL)),
+		Redis:      make(map[string]cache.Config, len(c.Redis)),
+		Kafka:      make(map[string]kafka.Config, len(c.Kafka)),
+		Nacos:      make(map[string]nacos.Config, len(c.Nacos)),
+		HTTP:       make(map[string]httpclient.Config, len(c.HTTP)),
 	}
 	for _, name := range sortedKeys(c.MySQL) {
 		if !validName.MatchString(name) {
@@ -78,6 +92,26 @@ func (c Config) Prepare(b Bindings) (Config, error) {
 		}
 		out.MySQL[name] = cfg
 	}
+	for _, name := range sortedKeys(c.DM) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid DM resource name")
+		}
+		cfg := c.DM[name]
+		if err := database.ExternalSQLConfig(cfg).Validate(); err != nil {
+			return Config{}, fmt.Errorf("dm/%s: %w", name, err)
+		}
+		out.DM[name] = cfg
+	}
+	for _, name := range sortedKeys(c.PostgreSQL) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid PostgreSQL resource name")
+		}
+		cfg := c.PostgreSQL[name]
+		if err := database.ExternalSQLConfig(cfg).Validate(); err != nil {
+			return Config{}, fmt.Errorf("postgresql/%s: %w", name, err)
+		}
+		out.PostgreSQL[name] = cfg
+	}
 	for _, name := range sortedKeys(c.Redis) {
 		if !validName.MatchString(name) {
 			return Config{}, fmt.Errorf("invalid Redis resource name")
@@ -94,6 +128,53 @@ func (c Config) Prepare(b Bindings) (Config, error) {
 			return Config{}, fmt.Errorf("redis/%s: %w", name, err)
 		}
 		out.Redis[name] = cfg
+	}
+	for _, name := range sortedKeys(c.Kafka) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid Kafka resource name")
+		}
+		cfg := c.Kafka[name]
+		if err := cfg.Validate(); err != nil {
+			return Config{}, fmt.Errorf("kafka/%s: %w", name, err)
+		}
+		cfg.Brokers = append([]string(nil), cfg.Brokers...)
+		out.Kafka[name] = cfg
+	}
+	for _, name := range sortedKeys(c.Nacos) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid Nacos resource name")
+		}
+		cfg := c.Nacos[name]
+		if err := cfg.Validate(); err != nil {
+			return Config{}, fmt.Errorf("nacos/%s: %w", name, err)
+		}
+		cfg.Servers = append([]nacos.Server(nil), cfg.Servers...)
+		out.Nacos[name] = cfg
+	}
+	for _, name := range sortedKeys(c.HTTP) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid HTTP resource name")
+		}
+		cfg := c.HTTP[name]
+		if err := cfg.Validate(); err != nil {
+			return Config{}, fmt.Errorf("http/%s: %w", name, err)
+		}
+		if cfg.Nacos != "" {
+			registry, ok := out.Nacos[cfg.Nacos]
+			if !ok || (!cfg.Optional && registry.Optional) {
+				return Config{}, fmt.Errorf("http/%s: invalid Nacos resource reference", name)
+			}
+		}
+		cfg.AllowedCIDRs = append([]string(nil), cfg.AllowedCIDRs...)
+		out.HTTP[name] = cfg
+	}
+	if err := b.Registration.Validate(); err != nil {
+		return Config{}, err
+	}
+	if b.Registration.Enabled() {
+		if _, ok := out.Nacos[b.Registration.Nacos]; !ok {
+			return Config{}, fmt.Errorf("registration references missing Nacos resource")
+		}
 	}
 	db, ok := out.MySQL[b.Database]
 	if !ok || db.Optional {

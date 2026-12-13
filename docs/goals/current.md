@@ -44,3 +44,7 @@ Not complete.
 ## Named resource candidate checkpoint
 
 205a74a run 49074900135 failed only at the Kustomize patch target; runtime skipped. Explicit patch targets added. Named MySQL and Redis resource maps, independent secret references, explicit platform bindings, optional connectivity, deterministic startup and reverse shutdown now compose the actual app. Legacy singleton configs are normalized to the same owner. Existing MySQL schema retained. The native Redis client and separate go-zero model cache remain; no claim of single pool for cached DB 0 or completed Redis migration. Other resource types, identity linking, Nacos and full validation are outstanding. Candidate CI pending.
+
+## External resource candidate
+
+f8edfea CI 49076905433 failed new named startup test because Readiness/Startup sections were omitted from fixture. Both sections added. External database adapters, Kafka producers, Nacos SDK naming/config/watch/registration, HTTP guarded discovery transport and named-resource wiring now added to candidate. New upstream module dependencies require go mod tidy with pinned toolchain; exact go.sum is not fabricated. The CI diff must be applied and gates rerun. Go formatting/compilation, actual server interoperability, optional recovery and all external integration checks remain pending. Baseline PC-0001 remains in progress; identity linking/session revocation, REST DSL, managed Redis lifecycle, go-stash and independent acceptance are still outstanding. No deployment or main changes.
