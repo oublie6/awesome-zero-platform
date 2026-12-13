@@ -24,10 +24,12 @@ type Handle interface {
 }
 
 type Config struct {
+	Optional         bool          `json:",optional"`
+	PasswordEnv      string        `json:",optional"`
 	Addr             string        `json:",default=127.0.0.1:3306"`
 	Database         string        `json:",optional"`
 	User             string        `json:",optional"`
-	Password         string        `json:",optional,env=APP_MYSQL_PASSWORD"`
+	Password         string        `json:",optional"`
 	Charset          string        `json:",default=utf8mb4"`
 	ParseTime        bool          `json:",default=true"`
 	Location         string        `json:",default=UTC"`
@@ -201,6 +203,12 @@ func Open(ctx context.Context, cfg Config) (Handle, error) {
 			return db.PingContext(ctx)
 		},
 		beginTxFn: db.BeginTx,
+	}
+
+	// Optional resources retain their owned pool even when the backend is offline.
+	// The driver can reconnect on later requests; readiness ignores these resources.
+	if cfg.Optional {
+		return resource, nil
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/resources"
 	"github.com/oublie6/awesome-zero-platform/server/platform/realtime"
 	"github.com/zeromicro/go-zero/rest"
 )
@@ -17,6 +18,8 @@ type Config struct {
 	HTTP           HTTPConfig
 	MySQL          database.Config      `json:",optional"`
 	Redis          cache.Config         `json:",optional"`
+	Resources      resources.Config     `json:",optional"`
+	Platform       resources.Bindings   `json:",optional"`
 	Readiness      ReadinessConfig      `json:",optional"`
 	Startup        StartupConfig        `json:",optional"`
 	Authentication AuthenticationConfig `json:",optional"`

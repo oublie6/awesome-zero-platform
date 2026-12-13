@@ -15,7 +15,13 @@ resources:
 
 patches:
   - path: patch-app-api.yaml
+    target:
+      kind: Deployment
+      name: app-api
   - path: jaeger-persistence-patch.yaml
+    target:
+      kind: Deployment
+      name: jaeger
 
 generatorOptions:
   disableNameSuffixHash: true

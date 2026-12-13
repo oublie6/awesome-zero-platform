@@ -502,3 +502,79 @@ func (f *fakeRedis) Close() error {
 	f.closeCalls++
 	return nil
 }
+
+func TestNamedResourcesBindPlatformAndCloseAll(t *testing.T) {
+	originalMySQL, originalRedis := openMySQL, openRedis
+	defer func() {
+		openMySQL, openRedis = originalMySQL, originalRedis
+	}()
+	mysql := &fakeMySQL{}
+	session, model, extra := &fakeRedis{}, &fakeRedis{}, &fakeRedis{}
+	openMySQL = func(_ context.Context, cfg database.Config) (database.Handle, error) {
+		if cfg.Database != "platform_db" || cfg.Password != "named-db-secret" {
+			t.Fatalf("wrong named database binding")
+		}
+		return mysql, nil
+	}
+	openRedis = func(_ context.Context, cfg cache.Config) (cache.Handle, error) {
+		switch cfg.DB {
+		case 0:
+			return model, nil
+		case 1:
+			return session, nil
+		case 2:
+			if !cfg.Optional {
+				t.Fatal("optional flag lost")
+			}
+			return extra, nil
+		default:
+			t.Fatal("unexpected Redis DB")
+			return nil, nil
+		}
+	}
+	t.Setenv("PC_TEST_MYSQL_PASSWORD", "named-db-secret")
+	t.Setenv("APP_MYSQL_PASSWORD", "legacy-env-must-not-leak")
+	raw := strings.Split(runtimeConfig(reservePort(t), false, false), "MySQL:")[0] + `Resources:
+  MySQL:
+    platform:
+      Addr: 127.0.0.1:3306
+      Database: platform_db
+      User: app
+      PasswordEnv: PC_TEST_MYSQL_PASSWORD
+      ParseTime: true
+  Redis:
+    session:
+      Addr: 127.0.0.1:6379
+      DB: 1
+    cache:
+      Addr: 127.0.0.1:6379
+      DB: 0
+    extra:
+      Addr: 127.0.0.1:6379
+      DB: 2
+      Optional: true
+Platform:
+  Database: platform
+  SessionRedis: session
+  CacheRedis: cache
+`
+	app, err := New(writeConfig(t, raw))
+	if err != nil {
+		t.Fatalf("named startup: %v", err)
+	}
+	defer app.Stop()
+	if app.mysql != mysql || app.redis != session {
+		t.Fatal("wrong platform handles")
+	}
+	if len(app.owned.RequiredProbes()) != 3 {
+		t.Fatal("wrong required readiness set")
+	}
+	if h, err := app.owned.RedisHandle("cache"); err != nil || h != model {
+		t.Fatal("wrong cache handle")
+	}
+	app.Stop()
+	app.Stop()
+	if mysql.closeCalls != 1 || session.closeCalls != 1 || model.closeCalls != 1 || extra.closeCalls != 1 {
+		t.Fatal("named pools not closed exactly once")
+	}
+}

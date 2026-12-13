@@ -26,6 +26,8 @@ type ModelConfig struct {
 }
 
 type Config struct {
+	Optional         bool          `json:",optional"`
+	PasswordEnv      string        `json:",optional"`
 	Addr             string        `json:",optional"`
 	Username         string        `json:",optional"`
 	Password         string        `json:",optional"`
@@ -164,6 +166,12 @@ func Open(ctx context.Context, cfg Config) (Handle, error) {
 		pingFn: func(ctx context.Context) error {
 			return client.Ping(ctx).Err()
 		},
+	}
+
+	// Optional resources retain their owned pool even when the backend is offline.
+	// The driver can reconnect on later requests; readiness ignores these resources.
+	if cfg.Optional {
+		return resource, nil
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)

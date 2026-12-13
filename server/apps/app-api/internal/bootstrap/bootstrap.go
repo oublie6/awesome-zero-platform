@@ -16,6 +16,7 @@ import (
 	"github.com/oublie6/awesome-zero-platform/server/foundation/httpmiddleware"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/observability"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/readiness"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/resources"
 	platformresponse "github.com/oublie6/awesome-zero-platform/server/foundation/response"
 	"github.com/oublie6/awesome-zero-platform/server/platform/admin"
 	"github.com/oublie6/awesome-zero-platform/server/platform/admin/mysqlstore"
@@ -45,6 +46,7 @@ type App struct {
 	authz    *casbinmysql.Engine
 	realtime *realtime.Hub
 	stopOnce sync.Once
+	owned    *resources.Resources
 }
 
 func New(configFile string) (*App, error) {
@@ -59,6 +61,10 @@ func New(configFile string) (*App, error) {
 	cfg.Realtime.Prepare()
 	if err := cfg.ApplyEnvironment(); err != nil {
 		return nil, fmt.Errorf("apply environment configuration: %w", err)
+	}
+	resourceSpec, bindings, err := cfg.ResolveResources()
+	if err != nil {
+		return nil, err
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validate config %q: %w", configFile, err)
@@ -106,15 +112,21 @@ func New(configFile string) (*App, error) {
 		return nil, fmt.Errorf("create rest server: %w", err)
 	}
 
-	mysqlResource, err := openMySQL(ctx, cfg.MySQL)
+	owned, err := resources.Open(ctx, resourceSpec, bindings, resources.Openers{MySQL: openMySQL, Redis: openRedis})
 	if err != nil {
 		return nil, err
 	}
-	redisClient, err := openRedis(ctx, cfg.Redis)
+	mysqlResource, err := owned.MySQLHandle(bindings.Database)
 	if err != nil {
-		_ = mysqlResource.Close()
+		_ = owned.Close()
 		return nil, err
 	}
+	redisClient, err := owned.RedisHandle(bindings.SessionRedis)
+	if err != nil {
+		_ = owned.Close()
+		return nil, err
+	}
+	cacheConfig := resourceSpec.Redis[bindings.CacheRedis]
 
 	var authorizationEngine *casbinmysql.Engine
 	var realtimeHub *realtime.Hub
@@ -125,8 +137,7 @@ func New(configFile string) (*App, error) {
 		if authorizationEngine != nil {
 			_ = authorizationEngine.Close()
 		}
-		_ = redisClient.Close()
-		_ = mysqlResource.Close()
+		_ = owned.Close()
 	}
 
 	if metrics != nil {
@@ -136,23 +147,21 @@ func New(configFile string) (*App, error) {
 		}
 	}
 
-	checker := readiness.New(cfg.Readiness.Timeout,
-		namedProbe{name: "mysql", handle: mysqlResource},
-		namedProbe{name: "redis", handle: redisClient},
-	)
+	checker := readiness.New(cfg.Readiness.Timeout, owned.RequiredProbes()...)
 
 	svcCtx := svc.NewServiceContext(cfg, mysqlResource, redisClient, checker)
 	svcCtx.Metrics = metrics
+	svcCtx.Resources = owned
 
 	var identityModelCache *cache.ModelCache
 	var adminModelCache *cache.ModelCache
 	if mysqlResource.DB() != nil {
-		identityModelCache, err = cache.NewModelCache(cfg.Redis, "identity:account", identity.ErrAccountNotFound)
+		identityModelCache, err = cache.NewModelCache(cacheConfig, "identity:account", identity.ErrAccountNotFound)
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize identity model cache: %w", err)
 		}
-		adminModelCache, err = cache.NewModelCache(cfg.Redis, "admin", admin.ErrNotFound)
+		adminModelCache, err = cache.NewModelCache(cacheConfig, "admin", admin.ErrNotFound)
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize admin model cache: %w", err)
@@ -281,6 +290,7 @@ func New(configFile string) (*App, error) {
 		redis:    redisClient,
 		authz:    authorizationEngine,
 		realtime: realtimeHub,
+		owned:    owned,
 	}, nil
 }
 
@@ -301,12 +311,7 @@ func (a *App) Stop() {
 		if a.authz != nil {
 			_ = a.authz.Close()
 		}
-		if a.redis != nil {
-			_ = a.redis.Close()
-		}
-		if a.mysql != nil {
-			_ = a.mysql.Close()
-		}
+		_ = a.owned.Close()
 	})
 }
 

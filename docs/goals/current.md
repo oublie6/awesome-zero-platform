@@ -40,3 +40,7 @@ Establish the standalone platform-core branch without game code or game deployme
 
 ## Completion Report
 Not complete.
+
+## Named resource candidate checkpoint
+
+205a74a run 49074900135 failed only at the Kustomize patch target; runtime skipped. Explicit patch targets added. Named MySQL and Redis resource maps, independent secret references, explicit platform bindings, optional connectivity, deterministic startup and reverse shutdown now compose the actual app. Legacy singleton configs are normalized to the same owner. Existing MySQL schema retained. The native Redis client and separate go-zero model cache remain; no claim of single pool for cached DB 0 or completed Redis migration. Other resource types, identity linking, Nacos and full validation are outstanding. Candidate CI pending.
