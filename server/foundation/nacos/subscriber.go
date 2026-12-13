@@ -20,22 +20,22 @@ type configReader interface {
 // validatedSubscriber supplies only validated last-good text to go-zero.
 // It must be closed before the owning Nacos client.
 type validatedSubscriber struct {
-	client configReader
-	param vo.ConfigParam
+	client   configReader
+	param    vo.ConfigParam
 	validate func(string) bool
 
 	// lifecycle serializes SDK installation and removal, never user validation.
-	lifecycle sync.Mutex
-	mu sync.Mutex
-	value string
-	generation uint64
-	listening bool
-	installing bool
-	pending string
-	pendingWatch bool
-	closed bool
-	closeErr error
-	notifying bool
+	lifecycle     sync.Mutex
+	mu            sync.Mutex
+	value         string
+	generation    uint64
+	listening     bool
+	installing    bool
+	pending       string
+	pendingWatch  bool
+	closed        bool
+	closeErr      error
+	notifying     bool
 	notifyPending bool
 }
 

@@ -16,11 +16,11 @@ import (
 
 // Borrow the owned pool, preserving the go-zero cache wire format.
 type ownedModelBackend struct {
-	client *redis.Client
-	config ModelConfig
+	client      *redis.Client
+	config      ModelConfig
 	errNotFound error
-	barrier singleflight.Group[string, []byte]
-	jitter mathx.Unstable
+	barrier     singleflight.Group[string, []byte]
+	jitter      mathx.Unstable
 }
 
 const modelLoadTimeout = 5 * time.Second

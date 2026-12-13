@@ -110,7 +110,7 @@ func TestOwnedModelCacheACLIsolation(t *testing.T) {
 type joinedContext struct {
 	context.Context
 	joined chan struct{}
-	once sync.Once
+	once   sync.Once
 }
 
 func (c *joinedContext) Done() <-chan struct{} {

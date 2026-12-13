@@ -17,8 +17,8 @@ import (
 )
 
 type Store struct {
-	db    *sql.DB
-	conn  sqlx.SqlConn
+	db   *sql.DB
+	conn sqlx.SqlConn
 }
 
 func New(db *sql.DB) (*Store, error) {

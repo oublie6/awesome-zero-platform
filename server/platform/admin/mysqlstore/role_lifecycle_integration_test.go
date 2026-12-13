@@ -37,7 +37,7 @@ func TestRoleDeleteAndRecreateWithUnavailableCache(t *testing.T) {
 	defer redisAdmin.Close()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	user := "pc-role-cache-" + suffix
-	cfg := cache.Config{Addr: "127.0.0.1:6379", Username: user, Password: "test-only-"+user, Model: cache.ModelConfig{Enabled: true, KeyPrefix: user, TTL: time.Minute, NotFoundTTL: time.Second}}
+	cfg := cache.Config{Addr: "127.0.0.1:6379", Username: user, Password: "test-only-" + user, Model: cache.ModelConfig{Enabled: true, KeyPrefix: user, TTL: time.Minute, NotFoundTTL: time.Second}}
 	cfg.Prepare()
 	if err := redisAdmin.Do(ctx, "ACL", "SETUSER", user, "on", ">"+cfg.Password, "~"+user+":*", "+@all").Err(); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestRoleDeleteAndRecreateWithUnavailableCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := casbinmysql.NewClustered(db.DB(), redisAdmin, casbinmysql.ClusterConfig{Enabled: true, Channel: "pc-role-"+suffix, PollInterval: time.Hour})
+	engine, err := casbinmysql.NewClustered(db.DB(), redisAdmin, casbinmysql.ClusterConfig{Enabled: true, Channel: "pc-role-" + suffix, PollInterval: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestRoleDeleteAndRecreateWithUnavailableCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := admin.Role{Code: "pc_role_"+suffix, DisplayName: "Original"}
+	role := admin.Role{Code: "pc_role_" + suffix, DisplayName: "Original"}
 	defer func() {
 		_, _ = coordinator.DeleteRole(context.Background(), role.Code)
 		_ = repo.DeleteRole(context.Background(), role.Code)

@@ -232,7 +232,23 @@ type lifecycleConfigSDK struct {
 	fakeConfigReader
 }
 
+// Forward the exercised methods explicitly to avoid ambiguous selectors
+// between the SDK interface and the embedded fake.
+func (f *lifecycleConfigSDK) GetConfig(p vo.ConfigParam) (string, error) {
+	return f.fakeConfigReader.GetConfig(p)
+}
+
+func (f *lifecycleConfigSDK) ListenConfig(p vo.ConfigParam) error {
+	return f.fakeConfigReader.ListenConfig(p)
+}
+
+func (f *lifecycleConfigSDK) CancelListenConfig(p vo.ConfigParam) error {
+	return f.fakeConfigReader.CancelListenConfig(p)
+}
+
 func (f *lifecycleConfigSDK) CloseClient() {}
+
+var _ config_client.IConfigClient = (*lifecycleConfigSDK)(nil)
 
 func TestPublicValidatorCanUnsubscribe(t *testing.T) {
 	f := &lifecycleConfigSDK{fakeConfigReader: fakeConfigReader{raw: "v1"}}
