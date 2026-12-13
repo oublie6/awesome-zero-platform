@@ -52,3 +52,9 @@ f8edfea CI 49076905433 failed new named startup test because Readiness/Startup s
 ## External integration and lock checkpoint
 
 Run 49077611674 integration job 150965125170 generated the actual Go 1.25.8 tidy diff and failed the lock parity gate. Both go.mod and go.sum were reconstructed from that diff with all source context and hunk lengths checked. Add disposable PostgreSQL, Kafka and Nacos services and real client integration tests to ci/full. No external production connection or deployment. Driver integration, SDK freshness, all test outcomes and Java fixture still require evidence.
+
+## Account and external integration checkpoint
+
+- Candidate 8ba665f migrates standalone account linking, credential fingerprint checks, WeChat verification, epoch-based session revocation, realtime revocation and fixed route inventory; schema 0009 contains two additive generic identity tables. No game schema or routes. Fixed route source parity checked (48 routes); CI parser and parity gate added. See docs/architecture/identity-migration.md.
+- 65b7b77 added disposable external dependency tests; 2849dbc repaired workflow YAML. Run 49077959740 reached gofmt and failed on a single HTTP transport alignment; 173240a applies the exact patch. New candidate CI is unverified.
+- Outstanding: exact-head full CI including actual PostgreSQL/Kafka/Nacos, vendor-authorized DM8 driver plus live database test, Spring Cloud bidirectional interoperability, Kafka consumer/authenticated producer, safe Redis model-cache integration, go-stash path, complete production/runtime and independent Codex acceptance. Do not mark completed based on source-only migration.

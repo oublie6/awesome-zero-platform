@@ -47,6 +47,10 @@ jobs:
         run: |
           make generate
           git diff --exit-code -- server/apps/app-api
+      - name: Verify fixed route contract
+        run: |
+          goctl api validate --api server/apps/app-api/contracts/routes.api
+          python3 scripts/check-route-inventory.py
       - name: Verify formatting
         id: formatting
         run: make fmt-check
