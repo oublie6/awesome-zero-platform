@@ -7,24 +7,29 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/redis/go-redis/v9"
 	zerocache "github.com/zeromicro/go-zero/core/stores/cache"
-	zeroredis "github.com/zeromicro/go-zero/core/stores/redis"
-	"github.com/zeromicro/go-zero/core/syncx"
 )
 
 // ModelCache provides the cache-aside behavior used by entity persistence
 // adapters. It deliberately exposes only key construction, cached reads and
 // invalidation so Redis details do not escape into application services.
+type modelBackend interface {
+	TakeCtx(context.Context, any, string, func(any) error) error
+	DelCtx(context.Context, ...string) error
+	IsNotFound(error) bool
+}
+
 type ModelCache struct {
-	backend     zerocache.Cache
+	backend     modelBackend
 	prefix      string
 	errNotFound error
 }
 
-// NewModelCache creates a go-zero Redis cache for one persistence namespace.
+// NewModelCache borrows the explicitly bound Redis pool for one namespace.
 // When caching is disabled the returned object transparently invokes database
 // loaders and treats invalidation as a no-op.
-func NewModelCache(cfg Config, namespace string, errNotFound error) (*ModelCache, error) {
+func NewModelCache(cfg Config, namespace string, errNotFound error, owned ...*redis.Client) (*ModelCache, error) {
 	if errNotFound == nil {
 		return nil, fmt.Errorf("model cache not-found error is required")
 	}
@@ -32,33 +37,25 @@ func NewModelCache(cfg Config, namespace string, errNotFound error) (*ModelCache
 		return &ModelCache{errNotFound: errNotFound}, nil
 	}
 	if cfg.DB != 0 {
-		return nil, fmt.Errorf("go-zero model cache requires Redis DB 0")
+		return nil, fmt.Errorf("model cache requires Redis DB 0")
 	}
 	namespace = strings.Trim(strings.TrimSpace(namespace), ":")
 	if namespace == "" {
 		return nil, fmt.Errorf("model cache namespace is required")
 	}
 
-	redisConf := zeroredis.RedisConf{
-		Host:        cfg.Addr,
-		Type:        zeroredis.NodeType,
-		User:        cfg.Username,
-		Pass:        cfg.Password,
-		PingTimeout: cfg.StartupTimeout,
+	if len(owned) != 1 || owned[0] == nil {
+		return nil, fmt.Errorf("enabled model cache requires an owned Redis client")
 	}
-	if err := redisConf.Validate(); err != nil {
-		return nil, fmt.Errorf("validate model cache redis: %w", err)
+	client := owned[0]
+	opts := client.Options()
+	if opts.Addr != cfg.Addr || opts.DB != cfg.DB || opts.Username != cfg.Username || opts.Password != cfg.Password {
+		return nil, fmt.Errorf("model cache binding does not match configured Redis identity")
 	}
-
-	cluster := zerocache.CacheConf{{RedisConf: redisConf, Weight: 100}}
-	backend := zerocache.New(
-		cluster,
-		syncx.NewSingleFlight(),
-		zerocache.NewStat("model_"+strings.ReplaceAll(namespace, ":", "_")),
-		errNotFound,
-		zerocache.WithExpiry(cfg.Model.TTL),
-		zerocache.WithNotFoundExpiry(cfg.Model.NotFoundTTL),
-	)
+	if cfg.Model.TTL <= 0 || cfg.Model.NotFoundTTL <= 0 {
+		return nil, fmt.Errorf("model cache expiry must be positive")
+	}
+	backend := newOwnedModelBackend(client, cfg.Model, errNotFound)
 
 	prefix := strings.Trim(strings.TrimSpace(cfg.Model.KeyPrefix), ":")
 	if prefix == "" {
@@ -98,7 +95,7 @@ func (c *ModelCache) Key(parts ...string) string {
 	return strings.Join(encoded, ":")
 }
 
-// TakeCtx reads through go-zero cache. When caching is disabled it invokes the
+// TakeCtx reads through the bound cache. When caching is disabled it invokes the
 // database loader directly.
 func (c *ModelCache) TakeCtx(ctx context.Context, value any, key string, loader func(any) error) error {
 	if loader == nil {

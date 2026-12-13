@@ -20,14 +20,17 @@ type configReader interface {
 // validatedSubscriber supplies only validated last-good text to go-zero.
 // It must be closed before the owning Nacos client.
 type validatedSubscriber struct {
-	client    configReader
-	param     vo.ConfigParam
-	validate  func(string) bool
-	mu        sync.RWMutex
-	update    sync.Mutex
-	value     string
-	listening bool
-	closed    bool
+	client     configReader
+	param      vo.ConfigParam
+	validate   func(string) bool
+	mu         sync.RWMutex
+	update     sync.Mutex
+	lifecycle  sync.Mutex
+	value      string
+	generation uint64
+	listening  bool
+	closed     bool
+	closeErr   error
 }
 
 func (s *validatedSubscriber) Value() (string, error) {
@@ -39,9 +42,16 @@ func (s *validatedSubscriber) Value() (string, error) {
 	return s.value, nil
 }
 
-func (s *validatedSubscriber) apply(value string, listener func()) {
+// applyWatch advances the observation generation even for invalid or duplicate
+// events: an older catch-up read must never overwrite a later observation.
+func (s *validatedSubscriber) applyWatch(value string, listener func()) {
 	s.update.Lock()
 	defer s.update.Unlock()
+	s.generation++
+	s.applyLocked(value, listener)
+}
+
+func (s *validatedSubscriber) applyLocked(value string, listener func()) {
 	s.mu.Lock()
 	if s.closed || value == s.value || !s.validate(value) {
 		s.mu.Unlock()
@@ -53,6 +63,8 @@ func (s *validatedSubscriber) apply(value string, listener func()) {
 }
 
 func (s *validatedSubscriber) AddListener(listener func()) error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	s.mu.Lock()
 	if s.closed || s.listening {
 		s.mu.Unlock()
@@ -60,37 +72,47 @@ func (s *validatedSubscriber) AddListener(listener func()) error {
 	}
 	s.listening = true
 	s.param.OnChange = func(_, _, _, data string) {
-		s.apply(data, listener)
+		s.applyWatch(data, listener)
 	}
 	param := s.param
 	s.mu.Unlock()
+	s.update.Lock()
+	generation := s.generation
+	s.update.Unlock()
 	if err := s.client.ListenConfig(param); err != nil {
 		return fmt.Errorf("Nacos configuration subscription failed")
 	}
-	// Close the gap between the first fetch and subscription.
+	// Do not hold update across SDK calls: the SDK may invoke a callback
+	// synchronously. Ignore the catch-up value if a watch has intervened.
 	if current, err := s.client.GetConfig(param); err == nil {
-		s.apply(current, listener)
+		s.update.Lock()
+		if generation == s.generation {
+			s.applyLocked(current, listener)
+		}
+		s.update.Unlock()
 	}
 	return nil
 }
 
 func (s *validatedSubscriber) Close() error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil
+		return s.closeErr
 	}
 	s.closed = true
 	listening, param := s.listening, s.param
 	s.mu.Unlock()
 	if listening {
 		if err := s.client.CancelListenConfig(param); err != nil {
-			return fmt.Errorf("Nacos configuration unsubscribe failed")
+			s.closeErr = fmt.Errorf("Nacos configuration unsubscribe failed")
 		}
 	}
 	s.update.Lock()
 	s.update.Unlock()
-	return nil
+	return s.closeErr
 }
 
 // NewConfigCenter adapts Nacos to the actual go-zero configcenter API.
@@ -106,6 +128,17 @@ func NewConfigCenter[T any](c *Client, dataID, group, format string, validate fu
 		return nil, nil, err
 	}
 	param := vo.ConfigParam{DataId: dataID, Group: group}
+	key := configKey{dataID: dataID, group: group}
+	// The SDK stores one listener per namespace/dataID/group. A second
+	// owner could silently replace it or cancel another owner's watch.
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+	if c.configClosed {
+		return nil, nil, fmt.Errorf("Nacos config client closed")
+	}
+	if c.subscriptions[key] != nil {
+		return nil, nil, fmt.Errorf("Nacos configuration already subscribed")
+	}
 	raw, err := readInitialConfig(c.config, param, valid, 5, 200*time.Millisecond)
 	if err != nil {
 		return nil, nil, err
@@ -113,10 +146,28 @@ func NewConfigCenter[T any](c *Client, dataID, group, format string, validate fu
 	sub := &validatedSubscriber{client: c.config, param: param, value: raw, validate: valid}
 	center, err := configurator.NewConfigCenter[T](configurator.Config{Type: format, Log: false}, sub)
 	if err != nil {
-		_ = sub.Close()
+		if closeErr := sub.Close(); closeErr != nil {
+			if c.subscriptions == nil {
+				c.subscriptions = make(map[configKey]*validatedSubscriber)
+			}
+			c.subscriptions[key] = sub
+		}
 		return nil, nil, fmt.Errorf("initialize Nacos configuration center failed")
 	}
-	return center, sub.Close, nil
+	if c.subscriptions == nil {
+		c.subscriptions = make(map[configKey]*validatedSubscriber)
+	}
+	c.subscriptions[key] = sub
+	closeSubscription := func() error {
+		c.configMu.Lock()
+		defer c.configMu.Unlock()
+		err := sub.Close()
+		if err == nil && c.subscriptions[key] == sub {
+			delete(c.subscriptions, key)
+		}
+		return err
+	}
+	return center, closeSubscription, nil
 }
 
 // Match the pinned go-zero Configurator decoding semantics, including raw

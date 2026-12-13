@@ -10,7 +10,6 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/zeromicro/go-zero/core/stores/sqlx"
 )
 
 // ExternalSQLConfig owns pool settings only; the DSN and SQL dialect are
@@ -70,7 +69,7 @@ func openExternal(ctx context.Context, kind, driver string, cfg ExternalSQLConfi
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 	r := &Resource{
 		db:        db,
-		sqlConn:   sqlx.NewSqlConnFromDB(db),
+		sqlConn:   WrapSqlConn(db),
 		closeFn:   db.Close,
 		pingFn:    db.PingContext,
 		beginTxFn: db.BeginTx,

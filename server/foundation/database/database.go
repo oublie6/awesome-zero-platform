@@ -233,7 +233,7 @@ func WrapSqlConn(db *sql.DB) sqlx.SqlConn {
 	if db == nil {
 		return nil
 	}
-	return sqlx.NewSqlConnFromDB(db, sqlx.WithAcceptable(func(err error) bool {
+	return protectSQLConn(sqlx.NewSqlConnFromDB(db, sqlx.WithAcceptable(func(err error) bool {
 		var driverErr *mysql.MySQLError
 		if errors.As(err, &driverErr) {
 			switch driverErr.Number {
@@ -242,7 +242,7 @@ func WrapSqlConn(db *sql.DB) sqlx.SqlConn {
 			}
 		}
 		return false
-	}))
+	})))
 }
 
 func (r *Resource) SqlConn() sqlx.SqlConn {

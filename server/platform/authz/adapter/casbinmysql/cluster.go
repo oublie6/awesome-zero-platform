@@ -80,29 +80,24 @@ func (c *ClusterConfig) prepare() {
 	}
 }
 
-// Start loads the durable version and starts Pub/Sub plus database-version
-// reconciliation. Normal Enforce calls remain in-memory operations.
+// Start verifies a loaded policy snapshot before publishing its version.
 func (e *Engine) Start(ctx context.Context) error {
 	if e == nil || !e.clusterEnabled {
 		return nil
 	}
-	version, err := e.currentPolicyVersion(ctx)
-	if err != nil {
-		return fmt.Errorf("read initial authorization policy version: %w", err)
-	}
-	e.setVersions(version, version)
-	e.setSyncSuccess(time.Now().UTC())
-
-	runCtx, cancel := context.WithCancel(ctx)
 	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 	if e.cancel != nil {
-		e.lifecycleMu.Unlock()
-		cancel()
 		return fmt.Errorf("authorization policy synchronizer already started")
 	}
+	e.adminMu.Lock()
+	err := e.reloadStablePolicy(ctx, 0)
+	e.adminMu.Unlock()
+	if err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
 	e.cancel = cancel
-	e.lifecycleMu.Unlock()
-
 	e.wg.Add(2)
 	go e.watchPolicyChanges(runCtx)
 	go e.pollPolicyVersion(runCtx)
@@ -114,13 +109,12 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.lifecycleMu.Lock()
-	cancel := e.cancel
-	e.cancel = nil
-	e.lifecycleMu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer e.lifecycleMu.Unlock()
+	if e.cancel != nil {
+		e.cancel()
+		e.wg.Wait()
+		e.cancel = nil
 	}
-	e.wg.Wait()
 	return nil
 }
 
@@ -132,19 +126,16 @@ func (e *Engine) Ping(ctx context.Context) error {
 	if e == nil || !e.clusterEnabled {
 		return nil
 	}
+	e.adminMu.Lock()
+	defer e.adminMu.Unlock()
 	version, err := e.currentPolicyVersion(ctx)
 	if err != nil {
 		return err
 	}
 	e.setDatabaseVersion(version)
-	local, _, syncErr, _, _ := e.syncSnapshot()
-	if version > local {
-		return fmt.Errorf("authorization policy is stale: local=%d database=%d", local, version)
-	}
-	if syncErr != nil {
-		// A successful authoritative version check proves that any previous
-		// transient subscription error did not leave this Enforcer stale.
-		e.setSyncSuccess(time.Now().UTC())
+	local, _, syncErr, lastSync, _ := e.syncSnapshot()
+	if version != local || syncErr != nil || lastSync.IsZero() {
+		return fmt.Errorf("authorization policy is not synchronized: local=%d database=%d", local, version)
 	}
 	return nil
 }
@@ -310,58 +301,85 @@ func replaceRawRulesTx(ctx context.Context, tx *sql.Tx, rules []authz.RawRule) e
 	return nil
 }
 
+// reloadStablePolicy runs under adminMu for startup, committed writes and
+// reconciliation. A monotonic durable version brackets the actual load.
+// Never label an unverified policy as a newer version.
+func (e *Engine) reloadStablePolicy(parent context.Context, minimum uint64) (err error) {
+	ctx, cancel := context.WithTimeout(parent, e.cluster.ReloadTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil {
+			e.setSyncError(err)
+		}
+	}()
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		before, err := e.currentPolicyVersion(ctx)
+		if err != nil {
+			return err
+		}
+		local, _, _, _, _ := e.syncSnapshot()
+		if before < minimum || before < local {
+			return fmt.Errorf("authorization policy version regressed")
+		}
+		e.setDatabaseVersion(before)
+		// The adapter is private; all post-construction LoadPolicy calls
+		// run under adminMu. Propagate the bounded reload context.
+		err = func() error {
+			e.adapter.loadContext = ctx
+			defer func() { e.adapter.loadContext = nil }()
+			return e.enforcer.LoadPolicy()
+		}()
+		if err != nil {
+			return fmt.Errorf("reload authorization policy: %w", err)
+		}
+		after, err := e.currentPolicyVersion(ctx)
+		if err != nil {
+			return err
+		}
+		e.setDatabaseVersion(after)
+		if before == after {
+			now := time.Now().UTC()
+			e.setVersions(after, after)
+			e.setLoadedAt(now)
+			e.setSyncSuccess(now)
+			return nil
+		}
+	}
+	return fmt.Errorf("authorization policy changed during bounded reload")
+}
+
 func (e *Engine) reloadCommittedVersion(parent context.Context, version uint64) error {
-	if err := parent.Err(); err != nil {
-		return err
-	}
-	if err := e.enforcer.LoadPolicy(); err != nil {
-		err = fmt.Errorf("reload committed authorization policy version %d: %w", version, err)
-		e.setSyncError(err)
-		return err
-	}
-	now := time.Now().UTC()
-	e.setVersions(version, version)
-	e.setLoadedAt(now)
-	e.setSyncSuccess(now)
-	return nil
+	return e.reloadStablePolicy(parent, version)
 }
 
 func (e *Engine) reconcilePolicyVersion(parent context.Context, hintedVersion uint64) {
 	ctx, cancel := context.WithTimeout(parent, e.cluster.ReloadTimeout)
 	defer cancel()
-
+	e.adminMu.Lock()
+	defer e.adminMu.Unlock()
 	version, err := e.currentPolicyVersion(ctx)
 	if err != nil {
 		e.setSyncError(err)
 		return
 	}
-	// The notification is only a wake-up hint. MySQL is the source of truth;
-	// never advance local state to a version observed only in Pub/Sub payloads.
+	// Pub/Sub is only a wake-up hint. The database is authoritative.
 	if hintedVersion > version {
 		logx.WithContext(ctx).Infof("authorization policy notification is ahead of database: hinted=%d database=%d", hintedVersion, version)
 	}
 	e.setDatabaseVersion(version)
-	local, _, _, _, _ := e.syncSnapshot()
-	if version <= local {
+	local, _, syncErr, lastSync, _ := e.syncSnapshot()
+	if version == local && syncErr == nil && !lastSync.IsZero() {
 		e.setSyncSuccess(time.Now().UTC())
 		return
 	}
-
-	e.adminMu.Lock()
-	defer e.adminMu.Unlock()
-	local, _, _, _, _ = e.syncSnapshot()
-	if version <= local {
-		e.setSyncSuccess(time.Now().UTC())
+	if version < local {
+		e.setSyncError(fmt.Errorf("authorization policy version regressed"))
 		return
 	}
-	if err := e.enforcer.LoadPolicy(); err != nil {
-		e.setSyncError(fmt.Errorf("reload authorization policy version %d: %w", version, err))
-		return
-	}
-	now := time.Now().UTC()
-	e.setVersions(version, version)
-	e.setLoadedAt(now)
-	e.setSyncSuccess(now)
+	_ = e.reloadStablePolicy(ctx, version)
 }
 
 func (e *Engine) watchPolicyChanges(ctx context.Context) {

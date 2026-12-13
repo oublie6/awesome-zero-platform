@@ -132,7 +132,7 @@ func (c Config) Validate() error {
 	}
 	if c.Model.Enabled {
 		if c.DB != 0 {
-			return fmt.Errorf("redis.db must be 0 when go-zero model cache is enabled")
+			return fmt.Errorf("redis.db must be 0 when model cache is enabled")
 		}
 		if strings.Trim(strings.TrimSpace(c.Model.KeyPrefix), ":") == "" {
 			return fmt.Errorf("redis.model.keyPrefix must not be empty when model caching is enabled")
@@ -159,6 +159,8 @@ func Open(ctx context.Context, cfg Config) (Handle, error) {
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 	})
+
+	AddTraceHook(client)
 
 	resource := &Resource{
 		client:  client,

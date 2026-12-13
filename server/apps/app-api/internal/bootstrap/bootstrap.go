@@ -131,6 +131,11 @@ func New(configFile string) (*App, error) {
 		return nil, err
 	}
 	cacheConfig := resourceSpec.Redis[bindings.CacheRedis]
+	modelRedis, err := owned.RedisHandle(bindings.CacheRedis)
+	if err != nil {
+		_ = owned.Close()
+		return nil, err
+	}
 
 	var authorizationEngine *casbinmysql.Engine
 	var realtimeHub *realtime.Hub
@@ -160,12 +165,12 @@ func New(configFile string) (*App, error) {
 	var identityModelCache *cache.ModelCache
 	var adminModelCache *cache.ModelCache
 	if mysqlResource.DB() != nil {
-		identityModelCache, err = cache.NewModelCache(cacheConfig, "identity:account", identity.ErrAccountNotFound)
+		identityModelCache, err = cache.NewModelCache(cacheConfig, "identity:account", identity.ErrAccountNotFound, modelRedis.Client())
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize identity model cache: %w", err)
 		}
-		adminModelCache, err = cache.NewModelCache(cacheConfig, "admin", admin.ErrNotFound)
+		adminModelCache, err = cache.NewModelCache(cacheConfig, "admin", admin.ErrNotFound, modelRedis.Client())
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize admin model cache: %w", err)

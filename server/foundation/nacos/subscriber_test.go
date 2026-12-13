@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
@@ -108,5 +109,65 @@ func TestConfigValidatorMatchesRawStringSemantics(t *testing.T) {
 	})
 	if err != nil || !valid("ready") || valid(`"ready"`) || valid("") {
 		t.Fatal("raw string validation does not match go-zero")
+	}
+}
+
+type scheduledReader struct {
+	get    func(vo.ConfigParam) (string, error)
+	listen func(vo.ConfigParam) error
+	cancel func(vo.ConfigParam) error
+}
+
+func (r scheduledReader) GetConfig(p vo.ConfigParam) (string, error) { return r.get(p) }
+func (r scheduledReader) ListenConfig(p vo.ConfigParam) error        { return r.listen(p) }
+func (r scheduledReader) CancelListenConfig(p vo.ConfigParam) error { return r.cancel(p) }
+
+func TestCatchupReadCannotOverwriteWatch(t *testing.T) {
+	for _, update := range []string{"v2", "invalid", "v0"} {
+		t.Run(update, func(t *testing.T) {
+			var callback func(string, string, string, string)
+			r := scheduledReader{
+				listen: func(p vo.ConfigParam) error { callback = p.OnChange; return nil },
+				get: func(vo.ConfigParam) (string, error) {
+					callback("", "", "", update)
+					return "v1", nil
+				},
+				cancel: func(vo.ConfigParam) error { return nil },
+			}
+			s := &validatedSubscriber{client: r, value: "v0", validate: func(raw string) bool { return raw != "invalid" }}
+			defer s.Close()
+			if err := s.AddListener(func() {}); err != nil {
+				t.Fatal(err)
+			}
+			want := update
+			if update == "invalid" {
+				want = "v0"
+			}
+			if got, _ := s.Value(); got != want {
+				t.Fatalf("catch-up overwrote observation: want %s got %s", want, got)
+			}
+		})
+	}
+}
+
+func TestCloseWaitsForSubscriptionInstallation(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var active atomic.Bool
+	r := scheduledReader{
+		listen: func(vo.ConfigParam) error { close(entered); <-release; active.Store(true); return nil },
+		get:    func(vo.ConfigParam) (string, error) { return "v1", nil },
+		cancel: func(vo.ConfigParam) error { active.Store(false); return nil },
+	}
+	s := &validatedSubscriber{client: r, value: "v0", validate: func(string) bool { return true }}
+	startDone, closeDone := make(chan error, 1), make(chan error, 1)
+	go func() { startDone <- s.AddListener(func() {}) }()
+	<-entered
+	go func() { closeDone <- s.Close() }()
+	close(release)
+	if err := <-startDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closeDone; err != nil || active.Load() {
+		t.Fatal("subscription remained installed")
 	}
 }

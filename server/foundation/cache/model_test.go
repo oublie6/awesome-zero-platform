@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 var errModelNotFound = errors.New("model not found")
@@ -107,4 +109,27 @@ func (f *fakeModelCache) TakeWithExpire(value any, key string, query func(any, t
 func (f *fakeModelCache) TakeWithExpireCtx(_ context.Context, value any, key string, query func(any, time.Duration) error) error {
 	f.takeKey = key
 	return query(value, time.Minute)
+}
+
+func TestEnabledModelCacheRequiresMatchingOwnedPool(t *testing.T) {
+	cfg := Config{Addr: "127.0.0.1:6379", Username: "cache-a", Password: "private-a"}
+	cfg.Model.Enabled = true
+	cfg.Prepare()
+	if _, err := NewModelCache(cfg, "identity", errModelNotFound); err == nil {
+		t.Fatal("enabled cache silently created an unowned pool")
+	}
+	client := redis.NewClient(&redis.Options{Addr: cfg.Addr, Username: cfg.Username, Password: cfg.Password})
+	defer client.Close()
+	c, err := NewModelCache(cfg, "identity", errModelNotFound, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.backend.(*ownedModelBackend).client != client {
+		t.Fatal("cache did not borrow supplied pool")
+	}
+	other := cfg
+	other.Username, other.Password = "cache-b", "private-b"
+	if _, err := NewModelCache(other, "identity", errModelNotFound, client); err == nil {
+		t.Fatal("incorrect ACL identity accepted")
+	}
 }

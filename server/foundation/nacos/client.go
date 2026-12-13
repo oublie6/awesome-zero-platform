@@ -63,12 +63,20 @@ func (c Config) Validate() error {
 	return nil
 }
 
+type configKey struct {
+	dataID string
+	group  string
+}
+
 type Client struct {
-	naming    naming_client.INamingClient
-	config    config_client.IConfigClient
-	dir       string
-	closeOnce sync.Once
-	closeErr  error
+	configMu      sync.Mutex
+	configClosed  bool
+	subscriptions map[configKey]*validatedSubscriber
+	naming        naming_client.INamingClient
+	config        config_client.IConfigClient
+	dir           string
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 func Open(ctx context.Context, cfg Config) (*Client, error) {
@@ -156,9 +164,18 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closeOnce.Do(func() {
+		c.configMu.Lock()
+		c.configClosed = true
+		for _, sub := range c.subscriptions {
+			if err := sub.Close(); err != nil {
+				c.closeErr = err
+			}
+		}
+		c.subscriptions = nil
 		if c.config != nil {
 			c.config.CloseClient()
 		}
+		c.configMu.Unlock()
 		if c.naming != nil {
 			c.naming.CloseClient()
 		}

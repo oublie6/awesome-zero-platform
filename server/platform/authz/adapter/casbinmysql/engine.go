@@ -155,8 +155,9 @@ func (e *Engine) DeleteRole(ctx context.Context, role string) (bool, error) {
 }
 
 type mysqlAdapter struct {
-	db   *sql.DB
-	conn sqlx.SqlConn
+	db          *sql.DB
+	conn        sqlx.SqlConn
+	loadContext context.Context // only assigned under Engine.adminMu during reload
 }
 
 type casbinPolicyRow struct {
@@ -170,8 +171,12 @@ type casbinPolicyRow struct {
 }
 
 func (a *mysqlAdapter) LoadPolicy(m model.Model) error {
+	ctx := a.loadContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var rows []casbinPolicyRow
-	if err := a.conn.QueryRowsCtx(context.Background(), &rows, `SELECT ptype, v0, v1, v2, v3, v4, v5
+	if err := a.conn.QueryRowsCtx(ctx, &rows, `SELECT ptype, v0, v1, v2, v3, v4, v5
         FROM authorization_casbin_rules ORDER BY rule_id`); err != nil {
 		return err
 	}

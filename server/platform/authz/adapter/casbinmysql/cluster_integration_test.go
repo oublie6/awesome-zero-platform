@@ -232,3 +232,39 @@ func envOrDefault(name, fallback string) string {
 	}
 	return fallback
 }
+
+func TestClusterStartupReloadsRevokedPolicy(t *testing.T) {
+	db, redisClient := openClusterIntegrationDependencies(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	channel := fmt.Sprintf("integration:authz:startup:%d", time.Now().UnixNano())
+	a := newStartedClusterEngine(t, ctx, db, redisClient, "startup-a", channel, time.Hour)
+	defer a.Close()
+	role := fmt.Sprintf("integration_startup_%d", time.Now().UnixNano())
+	defer cleanupClusterPolicy(a, "", role)
+	if changed, err := a.AddPermissionForRole(ctx, role, "/integration/startup", "GET"); err != nil || !changed {
+		t.Fatalf("create allow: changed=%v error=%v", changed, err)
+	}
+	b, err := NewClustered(db, redisClient, ClusterConfig{
+		Enabled: true, InstanceID: "startup-b", Channel: channel, PollInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if allowed, err := b.Enforce(ctx, role, "/integration/startup", "GET"); err != nil || !allowed {
+		t.Fatalf("fixture did not load old allow: allowed=%v error=%v", allowed, err)
+	}
+	if changed, err := a.DeletePermissionForRole(ctx, role, "/integration/startup", "GET"); err != nil || !changed {
+		t.Fatalf("revoke allow: changed=%v error=%v", changed, err)
+	}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := b.Enforce(ctx, role, "/integration/startup", "GET"); err != nil || allowed {
+		t.Fatalf("revoked policy remains after startup: allowed=%v error=%v", allowed, err)
+	}
+}

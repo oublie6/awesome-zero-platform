@@ -129,6 +129,10 @@ func TestExternalNacosReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
+	if _, closeDuplicate, err := NewConfigCenter[settings](c, name, group, "json", func(settings) error { return nil }); err == nil {
+		_ = closeDuplicate()
+		t.Fatal("duplicate subscription accepted")
+	}
 	if s, err := center.GetConfig(); err != nil || s.Limit != 1 {
 		t.Fatal("initial Nacos configuration did not match published value")
 	}
@@ -156,6 +160,17 @@ func TestExternalNacosReal(t *testing.T) {
 		s, err := center.GetConfig()
 		return err == nil && s.Limit == 3
 	})
+	if err := unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, closeReopened, err := NewConfigCenter[settings](c, name, group, "json", func(settings) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeReopened()
+	if s, err := reopened.GetConfig(); err != nil || s.Limit != 3 {
+		t.Fatal("reopened subscription lost latest config")
+	}
 	if err := reg.Close(); err != nil {
 		t.Fatal(err)
 	}
