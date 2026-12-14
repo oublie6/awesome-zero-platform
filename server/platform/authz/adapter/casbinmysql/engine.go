@@ -78,11 +78,11 @@ func (e *Engine) Enforce(_ context.Context, subject, resource, action string) (b
 	if err != nil {
 		return false, err
 	}
-	return active.Enforce(subject, resource, action)
+	return active.Enforce(authz.NormalizePrincipal(subject), resource, action)
 }
 
 func (e *Engine) AddRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
-	accountID = strings.TrimSpace(accountID)
+	accountID = authz.NormalizePrincipal(accountID)
 	role = strings.TrimSpace(role)
 	return e.mutateRules(ctx, func(rules []authz.RawRule) ([]authz.RawRule, error) {
 		return addRule(rules, authz.RawRule{PType: "g", Values: []string{accountID, role}}), nil
@@ -90,7 +90,7 @@ func (e *Engine) AddRoleForUser(ctx context.Context, accountID, role string) (bo
 }
 
 func (e *Engine) DeleteRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
-	accountID = strings.TrimSpace(accountID)
+	accountID = authz.NormalizePrincipal(accountID)
 	role = strings.TrimSpace(role)
 	return e.mutateRules(ctx, func(rules []authz.RawRule) ([]authz.RawRule, error) {
 		return removeExactRule(rules, authz.RawRule{PType: "g", Values: []string{accountID, role}}), nil
@@ -116,7 +116,7 @@ func (e *Engine) DeletePermissionForRole(ctx context.Context, role, resource, ac
 }
 
 func (e *Engine) DeleteUser(ctx context.Context, accountID string) (bool, error) {
-	accountID = strings.TrimSpace(accountID)
+	accountID = authz.NormalizePrincipal(accountID)
 	return e.mutateRules(ctx, func(rules []authz.RawRule) ([]authz.RawRule, error) {
 		filtered := rules[:0]
 		for _, rule := range rules {
@@ -253,9 +253,10 @@ func (e *Engine) publishSnapshot(candidate *casbin.SyncedEnforcer, version uint6
 	e.lastSyncErr = nil
 }
 
-// Build an isolated Enforcer from the exact rules read in a database snapshot.
+// Build an isolated Enforcer from the canonical logical rules in a database snapshot.
 func (e *Engine) buildSnapshot(rules []authz.RawRule) (*casbin.SyncedEnforcer, error) {
-	if err := e.ValidateRawRules(context.Background(), rules); err != nil {
+	rules, err := canonicalStoredRules(rules)
+	if err != nil {
 		return nil, err
 	}
 	m, err := model.NewModelFromString(modelText)

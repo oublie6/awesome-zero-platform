@@ -198,12 +198,16 @@ func (e *Engine) mutateRulesLocked(ctx context.Context, transform func([]authz.R
 		if err != nil {
 			return err
 		}
+		current, err = canonicalStoredRules(current)
+		if err != nil {
+			return err
+		}
 		next, err := transform(copyRules(current))
 		if err != nil {
 			return err
 		}
 		next = normalizeRawRules(next)
-		if err := e.ValidateRawRules(ctx, next); err != nil {
+		if err := validateRawRules(next); err != nil {
 			return err
 		}
 		if err := e.validatePolicySafety(current, next); err != nil {
@@ -212,7 +216,7 @@ func (e *Engine) mutateRulesLocked(ctx context.Context, transform func([]authz.R
 		if err := validateActiveSuperAdminSafety(ctx, tx, next); err != nil {
 			return err
 		}
-		if reflect.DeepEqual(normalizeRawRules(current), next) {
+		if reflect.DeepEqual(current, next) {
 			nextVersion = version
 			return nil
 		}
@@ -508,8 +512,26 @@ func (e *Engine) publishPolicyChange(version uint64) {
 	}
 }
 
+// canonicalStoredRules validates the original rows before collapsing aliases.
+// Equivalent UUID subjects denote the same account; identical logical rules
+// are a set, not independent grants or memberships. New input still goes
+// through strict validation and rejects duplicates after normalization.
+func canonicalStoredRules(rules []authz.RawRule) ([]authz.RawRule, error) {
+	if err := validateRawRules(rules); err != nil {
+		return nil, err
+	}
+	normalized := normalizeRawRules(rules)
+	result := normalized[:0]
+	for _, rule := range normalized {
+		if len(result) == 0 || !reflect.DeepEqual(result[len(result)-1], rule) {
+			result = append(result, rule)
+		}
+	}
+	return result, nil
+}
+
 func normalizeRawRules(rules []authz.RawRule) []authz.RawRule {
-	result := copyRules(rules)
+	result := canonicalPolicyRules(rules)
 	for index := range result {
 		result[index].PType = strings.TrimSpace(result[index].PType)
 		result[index].Values = trimmedValues(result[index].Values)
@@ -520,6 +542,18 @@ func normalizeRawRules(rules []authz.RawRule) []authz.RawRule {
 		}
 		return result[i].PType < result[j].PType
 	})
+	return result
+}
+
+// Normalize a copy before validation or persistence. Invalid field counts
+// remain the responsibility of the existing Engine validator.
+func canonicalPolicyRules(rules []authz.RawRule) []authz.RawRule {
+	result := copyRules(rules)
+	for i := range result {
+		if len(result[i].Values) > 0 {
+			result[i].Values[0] = authz.NormalizePrincipal(result[i].Values[0])
+		}
+	}
 	return result
 }
 

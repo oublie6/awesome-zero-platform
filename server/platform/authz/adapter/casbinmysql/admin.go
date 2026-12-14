@@ -57,6 +57,11 @@ func (e *Engine) ListRawRules(context.Context) ([]authz.RawRule, error) {
 }
 
 func (e *Engine) ValidateRawRules(_ context.Context, rules []authz.RawRule) error {
+	return validateRawRules(canonicalPolicyRules(rules))
+}
+
+// Validate supplied representations without merging equivalent subjects.
+func validateRawRules(rules []authz.RawRule) error {
 	seen := make(map[string]struct{}, len(rules))
 	for index, rule := range rules {
 		ptype := strings.TrimSpace(rule.PType)
@@ -102,7 +107,7 @@ func (e *Engine) RolesForUser(_ context.Context, accountID string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	roles, err := active.GetImplicitRolesForUser(strings.TrimSpace(accountID))
+	roles, err := active.GetImplicitRolesForUser(authz.NormalizePrincipal(accountID))
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +133,7 @@ func (e *Engine) PermissionsForRole(_ context.Context, role string) ([]authz.Per
 	if err != nil {
 		return nil, err
 	}
-	rows, err := active.GetPermissionsForUser(strings.TrimSpace(role))
+	rows, err := active.GetPermissionsForUser(authz.NormalizePrincipal(role))
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +154,7 @@ func (e *Engine) PermissionsForRole(_ context.Context, role string) ([]authz.Per
 }
 
 func (e *Engine) ReplacePermissionsForRole(ctx context.Context, role string, permissions []authz.Permission) error {
-	role = strings.TrimSpace(role)
+	role = authz.NormalizePrincipal(role)
 	if role == "" {
 		return fmt.Errorf("role must not be empty")
 	}
@@ -170,7 +175,7 @@ func (e *Engine) ReplacePermissionsForRole(ctx context.Context, role string, per
 }
 
 func (e *Engine) ReplaceRolesForUser(ctx context.Context, accountID string, roles []string) error {
-	accountID = strings.TrimSpace(accountID)
+	accountID = authz.NormalizePrincipal(accountID)
 	if accountID == "" {
 		return fmt.Errorf("account id must not be empty")
 	}
@@ -200,7 +205,7 @@ func (e *Engine) ReplaceRolesForUser(ctx context.Context, accountID string, role
 }
 
 func (e *Engine) Explain(ctx context.Context, subject, resource, action string) (authz.Explanation, error) {
-	subject = strings.TrimSpace(subject)
+	subject = authz.NormalizePrincipal(subject)
 	resource = strings.TrimSpace(resource)
 	action = strings.TrimSpace(action)
 	if subject == "" || resource == "" || action == "" {

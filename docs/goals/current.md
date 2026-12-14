@@ -95,3 +95,7 @@ Codex report docs/reports/pc-0001-round3-acceptance-855b7f2.md: historical R2-01
 ## Round 4 repair candidate
 
 Round 4 independent report docs/reports/pc-0001-round4-acceptance-70029d4.md confirms all three R3 direct regressions and identifies R4-01 (P2): inconsistent member-query normalization. Restore role-name whitespace handling and share canonical UUID principal handling between Admin account operations and the deployed Coordinator, including raw policy subjects. Role names remain case-sensitive. Preserve policy snapshot and connection ownership behavior. Add focused Admin invariant and real membership-read regression tests. No schema, dependency, CI or main changes; no migration of existing policy data. Exact candidate CI and independent acceptance required. PC-0001 remains in_progress.
+
+## Round 5 repair candidate
+
+Round 5 report docs/reports/pc-0001-round5-acceptance-9768fa9.md confirms R4-01 PASS and identifies R5-01 (P2), a historical UUID policy compatibility issue. Canonicalize stored account subjects consistently for snapshots, authoritative reads and mutation transforms. Collapse equivalent stored rules without relaxing strict duplicate checks on new imports; retain role casing, malformed-row validation, no-op semantics and versioned persistence. Add snapshot and disposable database regressions. No standalone migration, schema, dependency or main changes. Exact candidate CI and independent acceptance required; PC-0001 remains in_progress.
