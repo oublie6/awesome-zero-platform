@@ -212,6 +212,7 @@ func (s *Service) ListAccounts(ctx context.Context, query identity.AccountQuery)
 }
 
 func (s *Service) GetAccount(ctx context.Context, accountID string) (identity.Account, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	return s.identity.GetAccountByID(ctx, accountID)
 }
 
@@ -243,6 +244,7 @@ func (s *Service) CreateAccount(ctx context.Context, input identity.CreateAccoun
 }
 
 func (s *Service) UpdateAccount(ctx context.Context, accountID string, input identity.UpdateProfileInput, actor Actor) (identity.Account, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	account, err := s.identity.UpdateProfile(ctx, accountID, input)
 	if err == nil {
 		s.audit(ctx, actor, "account.update", "account", accountID, "success", nil)
@@ -251,6 +253,7 @@ func (s *Service) UpdateAccount(ctx context.Context, accountID string, input ide
 }
 
 func (s *Service) SetAccountEnabled(ctx context.Context, accountID string, enabled bool, actor Actor) (identity.Account, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	var (
 		account identity.Account
 		err     error
@@ -290,6 +293,7 @@ func (s *Service) SetAccountEnabled(ctx context.Context, accountID string, enabl
 }
 
 func (s *Service) ResetPassword(ctx context.Context, accountID, password string, actor Actor) error {
+	accountID = authz.NormalizePrincipal(accountID)
 	// If Redis is unavailable, do not rotate a credential while its
 	// previously-issued third-party sessions cannot be fenced.
 	if _, err := s.sessions.RevokeByAccount(ctx, accountID); err != nil {
@@ -310,10 +314,12 @@ func (s *Service) ResetPassword(ctx context.Context, accountID, password string,
 }
 
 func (s *Service) SessionsForAccount(ctx context.Context, accountID string) ([]authn.SessionView, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	return s.sessions.ListByAccount(ctx, accountID)
 }
 
 func (s *Service) RevokeAccountSessions(ctx context.Context, accountID string, actor Actor) (int64, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	count, err := s.sessions.RevokeByAccount(ctx, accountID)
 	if err == nil {
 		s.audit(ctx, actor, "session.revoke_all", "account", accountID, "success", map[string]any{"count": count})
@@ -453,10 +459,12 @@ func (s *Service) DeleteResource(ctx context.Context, code string, actor Actor) 
 }
 
 func (s *Service) RolesForAccount(ctx context.Context, accountID string) ([]string, error) {
+	accountID = authz.NormalizePrincipal(accountID)
 	return s.authorization.RolesForUser(ctx, accountID)
 }
 
 func (s *Service) ReplaceAccountRoles(ctx context.Context, accountID string, roles []string, actor Actor) error {
+	accountID = authz.NormalizePrincipal(accountID)
 	roles = uniqueStrings(roles)
 	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
 		current, err := s.authorization.RolesForUser(lockCtx, accountID)

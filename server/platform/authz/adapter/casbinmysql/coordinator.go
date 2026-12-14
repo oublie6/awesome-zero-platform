@@ -38,7 +38,7 @@ func (c *Coordinator) requireRole(ctx context.Context, role string) error {
 }
 
 func (c *Coordinator) Enforce(ctx context.Context, subject, resource, action string) (bool, error) {
-	return c.engine.Enforce(ctx, subject, resource, action)
+	return c.engine.Enforce(ctx, authz.NormalizePrincipal(subject), resource, action)
 }
 
 func (c *Coordinator) EngineInfo(ctx context.Context) authz.EngineInfo {
@@ -50,7 +50,7 @@ func (c *Coordinator) ModelText(ctx context.Context) string {
 }
 
 func (c *Coordinator) ValidateRawRules(ctx context.Context, rules []authz.RawRule) error {
-	return c.engine.ValidateRawRules(ctx, rules)
+	return c.engine.ValidateRawRules(ctx, canonicalPolicyRules(rules))
 }
 
 func (c *Coordinator) PermissionsForRole(ctx context.Context, role string) ([]authz.Permission, error) {
@@ -58,7 +58,7 @@ func (c *Coordinator) PermissionsForRole(ctx context.Context, role string) ([]au
 }
 
 func (c *Coordinator) Explain(ctx context.Context, subject, resource, action string) (authz.Explanation, error) {
-	return c.engine.Explain(ctx, subject, resource, action)
+	return c.engine.Explain(ctx, authz.NormalizePrincipal(subject), resource, action)
 }
 
 func (c *Coordinator) AddRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
@@ -69,13 +69,13 @@ func (c *Coordinator) AddRoleForUser(ctx context.Context, accountID, role string
 		if err := c.requireRole(lockCtx, role); err != nil {
 			return false, err
 		}
-		return c.engine.AddRoleForUser(lockCtx, accountID, role)
+		return c.engine.AddRoleForUser(lockCtx, authz.NormalizePrincipal(accountID), role)
 	})
 }
 
 func (c *Coordinator) DeleteRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.engine.DeleteRoleForUser(lockCtx, accountID, role)
+		return c.engine.DeleteRoleForUser(lockCtx, authz.NormalizePrincipal(accountID), role)
 	})
 }
 
@@ -96,7 +96,7 @@ func (c *Coordinator) DeletePermissionForRole(ctx context.Context, role, resourc
 
 func (c *Coordinator) DeleteUser(ctx context.Context, accountID string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.engine.DeleteUser(lockCtx, accountID)
+		return c.engine.DeleteUser(lockCtx, authz.NormalizePrincipal(accountID))
 	})
 }
 
@@ -108,6 +108,7 @@ func (c *Coordinator) DeleteRole(ctx context.Context, role string) (bool, error)
 
 func (c *Coordinator) ReplaceRawRules(ctx context.Context, rules []authz.RawRule) error {
 	return c.withMutation(ctx, func(lockCtx context.Context) error {
+		rules = canonicalPolicyRules(rules)
 		if err := c.engine.ValidateRawRules(lockCtx, rules); err != nil {
 			return err
 		}
@@ -150,7 +151,7 @@ func (c *Coordinator) ReplaceRolesForUser(ctx context.Context, accountID string,
 				return err
 			}
 		}
-		return c.engine.ReplaceRolesForUser(lockCtx, accountID, roles)
+		return c.engine.ReplaceRolesForUser(lockCtx, authz.NormalizePrincipal(accountID), roles)
 	})
 }
 
@@ -201,7 +202,7 @@ func (c *Coordinator) UsersForRole(ctx context.Context, role string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	users, err := snapshot.GetUsersForRole(role)
+	users, err := snapshot.GetUsersForRole(strings.TrimSpace(role))
 	sort.Strings(users)
 	return users, err
 }
@@ -215,7 +216,19 @@ func (c *Coordinator) RolesForUser(ctx context.Context, accountID string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	roles, err := snapshot.GetImplicitRolesForUser(accountID)
+	roles, err := snapshot.GetImplicitRolesForUser(authz.NormalizePrincipal(accountID))
 	sort.Strings(roles)
 	return roles, err
+}
+
+// Normalize a copy before validation or persistence. Invalid field counts
+// remain the responsibility of the existing Engine validator.
+func canonicalPolicyRules(rules []authz.RawRule) []authz.RawRule {
+	result := copyRules(rules)
+	for i := range result {
+		if len(result[i].Values) > 0 {
+			result[i].Values[0] = authz.NormalizePrincipal(result[i].Values[0])
+		}
+	}
+	return result
 }

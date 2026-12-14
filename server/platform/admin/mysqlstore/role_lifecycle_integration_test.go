@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,8 +192,15 @@ func TestRoleDeleteAndRecreateWithUnavailableCache(t *testing.T) {
 		_, _ = db.DB().Exec("DELETE FROM identity_password_credentials WHERE account_id = ?", account.ID)
 		_, _ = db.DB().Exec("DELETE FROM identity_accounts WHERE account_id = ?", account.ID)
 	}()
-	if roles, err := coordinator.RolesForUser(ctx, account.ID); err != nil || len(roles) != 1 || roles[0] != role.Code {
-		t.Fatalf("scoped account membership: %v %v", roles, err)
+	for _, input := range []string{account.ID, " " + account.ID + " ", strings.ToUpper(account.ID)} {
+		if roles, err := coordinator.RolesForUser(ctx, input); err != nil || len(roles) != 1 || roles[0] != role.Code {
+			t.Fatalf("scoped account membership: %v %v", roles, err)
+		}
+	}
+	for _, input := range []string{role.Code, " " + role.Code + " "} {
+		if users, err := coordinator.UsersForRole(ctx, input); err != nil || len(users) != 1 || users[0] != account.ID {
+			t.Fatalf("scoped role membership: %v %v", users, err)
+		}
 	}
 	if _, err := svc.SetAccountEnabled(ctx, account.ID, false, admin.Actor{}); err != nil {
 		t.Fatal(err)

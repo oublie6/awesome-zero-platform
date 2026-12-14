@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -274,4 +275,24 @@ func (*lockingAdminRepository) DeleteResource(context.Context, string) error  { 
 func (*lockingAdminRepository) AppendAudit(context.Context, AuditEvent) error { return nil }
 func (*lockingAdminRepository) ListAudit(context.Context, AuditQuery) (AuditPage, error) {
 	return AuditPage{}, nil
+}
+
+func TestAccountStatusUsesCanonicalPrincipal(t *testing.T) {
+	const accountID = "1b2c3d4e-1234-4567-89ab-0123456789ab"
+	identityManager := newFakeAdminIdentity(identity.Account{ID: accountID, Status: identity.StatusActive})
+	authorization := newFakeAdminAuthorization()
+	authorization.roles[accountID] = []string{SuperAdminRole}
+	service := newAdminTestService(t, identityManager, authorization, &lockingAdminRepository{})
+
+	for _, input := range []string{accountID, " " + accountID + " ", strings.ToUpper(accountID)} {
+		if _, err := service.SetAccountEnabled(context.Background(), input, false, Actor{}); !errors.Is(err, ErrProtectedRole) {
+			t.Fatalf("account status guard: %v", err)
+		}
+		if err := service.ReplaceAccountRoles(context.Background(), input, nil, Actor{}); !errors.Is(err, ErrProtectedRole) {
+			t.Fatalf("account role guard: %v", err)
+		}
+		if got := identityManager.account(accountID).Status; got != identity.StatusActive {
+			t.Fatalf("protected account status = %q", got)
+		}
+	}
 }

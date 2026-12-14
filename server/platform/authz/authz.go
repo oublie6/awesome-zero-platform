@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 type Authorizer interface {
@@ -116,4 +118,14 @@ func normalizePair(leftName, left, rightName, right string) (string, string, err
 		return "", "", fmt.Errorf("%s must not be empty", rightName)
 	}
 	return left, right, nil
+}
+
+// NormalizePrincipal keeps role names case-sensitive and uses the same
+// canonical UUID representation as Identity for account principals.
+func NormalizePrincipal(value string) string {
+	value = strings.TrimSpace(value)
+	if id, err := uuid.Parse(value); err == nil {
+		return id.String()
+	}
+	return value
 }

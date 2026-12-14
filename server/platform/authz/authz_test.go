@@ -72,3 +72,20 @@ func (f *fakeEngine) DeletePermissionForRole(context.Context, string, string, st
 }
 func (f *fakeEngine) DeleteUser(context.Context, string) (bool, error) { return true, nil }
 func (f *fakeEngine) DeleteRole(context.Context, string) (bool, error) { return true, nil }
+
+func TestNormalizePrincipal(t *testing.T) {
+	const accountID = "1b2c3d4e-1234-4567-89ab-0123456789ab"
+	for _, tc := range []struct{ input, want string }{
+		{accountID, accountID},
+		{" " + accountID + " ", accountID},
+		{"1B2C3D4E-1234-4567-89AB-0123456789AB", accountID},
+		{"1b2c3d4e1234456789ab0123456789ab", accountID},
+		{" RoleName ", "RoleName"},
+		{"roleName", "roleName"},
+		{" ", ""},
+	} {
+		if got := NormalizePrincipal(tc.input); got != tc.want {
+			t.Errorf("NormalizePrincipal(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

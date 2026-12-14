@@ -91,3 +91,7 @@ Codex report docs/reports/pc-0001-round3-acceptance-855b7f2.md: historical R2-01
 - Require the Admin-owned role catalog at the deployed Coordinator, hide low-level Engine, validate all grant/assignment/raw-write paths under the existing lock; use explicit policy removal for legacy cleanup.
 - Reuse the named-lock connection for all scoped SQL, including go-zero statements, Identity and Casbin native transactions; order connection acquisition before engine adminMu, verify release and discard uncertain connections. Real single-connection role/account lifecycle and concurrent probe regressions plus deterministic lock and Nacos tests.
 - No new external dependency, no schema or main changes. Retain accepted Casbin snapshot and Model Cache semantics. Exact candidate CI and independent reacceptance required; PC-0001 remains in_progress.
+
+## Round 4 repair candidate
+
+Round 4 independent report docs/reports/pc-0001-round4-acceptance-70029d4.md confirms all three R3 direct regressions and identifies R4-01 (P2): inconsistent member-query normalization. Restore role-name whitespace handling and share canonical UUID principal handling between Admin account operations and the deployed Coordinator, including raw policy subjects. Role names remain case-sensitive. Preserve policy snapshot and connection ownership behavior. Add focused Admin invariant and real membership-read regression tests. No schema, dependency, CI or main changes; no migration of existing policy data. Exact candidate CI and independent acceptance required. PC-0001 remains in_progress.
