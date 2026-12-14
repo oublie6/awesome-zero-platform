@@ -53,6 +53,12 @@ type Explanation struct {
 	CandidateRules []RawRule `json:"candidateRules"`
 }
 
+// RoleCatalog is the authoritative role-owner lookup. The deployed policy
+// writer invokes it under the same coordination scope as role lifecycle writes.
+type RoleCatalog interface {
+	RequireRole(context.Context, string) error
+}
+
 // Administrator exposes read and controlled mutation capabilities used by the
 // platform Admin application. It is intentionally separate from Authorizer and
 // PolicyManager so normal request paths never depend on expert tooling.
@@ -62,6 +68,7 @@ type Administrator interface {
 	ListRawRules(context.Context) ([]RawRule, error)
 	ValidateRawRules(context.Context, []RawRule) error
 	ReplaceRawRules(context.Context, []RawRule) error
+	DeleteRole(context.Context, string) (bool, error)
 	RolesForUser(context.Context, string) ([]string, error)
 	UsersForRole(context.Context, string) ([]string, error)
 	PermissionsForRole(context.Context, string) ([]Permission, error)

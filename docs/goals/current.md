@@ -83,3 +83,11 @@ CI #1686 on 51db3a2 succeeded (8/8 jobs, ci/full). Codex report docs/reports/pc-
 - Context-aware singleflight with independent result objects and bounded work; positive and negative TTL jitter.
 - Authoritative Admin metadata, revoke-before-delete, guarded role creation/assignment/expert writes and safe retries. Identity committed writes do not masquerade as failed because an auxiliary cache cannot be invalidated.
 - Regression tests and CI required on the exact new candidate. Round 2 historical FAIL is retained; no independent acceptance claimed.
+
+## Round 3 repair candidate
+
+Codex report docs/reports/pc-0001-round3-acceptance-855b7f2.md: historical R2-01 through R2-05 direct scenarios PASS; independent result FAIL for R3-01 through R3-03 (three P2). Repair only those root causes and related entrypoints:
+- Separate observed and accepted Nacos generations; bounded ordered installation buffer, fail rather than silently overflow, preserve lock-free user callbacks and serialized notifications.
+- Require the Admin-owned role catalog at the deployed Coordinator, hide low-level Engine, validate all grant/assignment/raw-write paths under the existing lock; use explicit policy removal for legacy cleanup.
+- Reuse the named-lock connection for all scoped SQL, including go-zero statements, Identity and Casbin native transactions; order connection acquisition before engine adminMu, verify release and discard uncertain connections. Real single-connection role/account lifecycle and concurrent probe regressions plus deterministic lock and Nacos tests.
+- No new external dependency, no schema or main changes. Retain accepted Casbin snapshot and Model Cache semantics. Exact candidate CI and independent reacceptance required; PC-0001 remains in_progress.

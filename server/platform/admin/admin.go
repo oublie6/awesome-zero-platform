@@ -403,24 +403,8 @@ func (s *Service) DeleteRole(ctx context.Context, code string, actor Actor) erro
 }
 
 func (s *Service) clearRoleRules(ctx context.Context, code string) error {
-	rules, err := s.authorization.ListRawRules(ctx)
-	if err != nil {
-		return err
-	}
-	filtered := make([]authz.RawRule, 0, len(rules))
-	for _, rule := range rules {
-		if len(rule.Values) > 0 && rule.Values[0] == code && (rule.PType == "p" || rule.PType == "g") {
-			continue
-		}
-		if rule.PType == "g" && len(rule.Values) > 1 && rule.Values[1] == code {
-			continue
-		}
-		filtered = append(filtered, rule)
-	}
-	if len(filtered) == len(rules) {
-		return nil
-	}
-	return s.authorization.ReplaceRawRules(ctx, filtered)
+	_, err := s.authorization.DeleteRole(ctx, code)
+	return err
 }
 
 func (s *Service) requireRoles(ctx context.Context, roles []string) error {
@@ -475,9 +459,6 @@ func (s *Service) RolesForAccount(ctx context.Context, accountID string) ([]stri
 func (s *Service) ReplaceAccountRoles(ctx context.Context, accountID string, roles []string, actor Actor) error {
 	roles = uniqueStrings(roles)
 	err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
-		if err := s.requireRoles(lockCtx, roles); err != nil {
-			return err
-		}
 		current, err := s.authorization.RolesForUser(lockCtx, accountID)
 		if err != nil {
 			return err
@@ -513,12 +494,7 @@ func (s *Service) ReplaceRolePermissions(ctx context.Context, role string, permi
 	if role == SuperAdminRole && !containsPermission(permissions, "/*", ".*") {
 		return ErrProtectedRole
 	}
-	if err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
-		if err := s.requireRoles(lockCtx, []string{role}); err != nil {
-			return err
-		}
-		return s.authorization.ReplacePermissionsForRole(lockCtx, role, permissions)
-	}); err != nil {
+	if err := s.authorization.ReplacePermissionsForRole(ctx, role, permissions); err != nil {
 		return err
 	}
 	s.audit(ctx, actor, "role.permissions.replace", "role", role, "success", map[string]any{"permissions": permissions})
@@ -542,30 +518,7 @@ func (s *Service) ReplaceRawRules(ctx context.Context, rules []authz.RawRule, ac
 	if err := s.ValidateRawRules(ctx, rules); err != nil {
 		return err
 	}
-	if err := s.withSuperAdminLock(ctx, func(lockCtx context.Context) error {
-		// Account IDs are UUIDs. Every non-account principal and grouping
-		// target must name existing role metadata, preventing orphan grants.
-		for _, rule := range rules {
-			if len(rule.Values) == 0 {
-				return ErrConflict
-			}
-			subject := strings.TrimSpace(rule.Values[0])
-			if _, err := uuid.Parse(subject); err != nil {
-				if err := s.requireRoles(lockCtx, []string{subject}); err != nil {
-					return err
-				}
-			}
-			if strings.TrimSpace(rule.PType) == "g" {
-				if len(rule.Values) != 2 {
-					return ErrConflict
-				}
-				if err := s.requireRoles(lockCtx, []string{strings.TrimSpace(rule.Values[1])}); err != nil {
-					return err
-				}
-			}
-		}
-		return s.authorization.ReplaceRawRules(lockCtx, rules)
-	}); err != nil {
+	if err := s.authorization.ReplaceRawRules(ctx, rules); err != nil {
 		return err
 	}
 	s.audit(ctx, actor, "authorization.raw.replace", "authorization_engine", s.EngineInfo(ctx).ID, "success", map[string]any{"ruleCount": len(rules)})

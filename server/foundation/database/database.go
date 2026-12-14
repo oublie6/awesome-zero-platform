@@ -233,7 +233,7 @@ func WrapSqlConn(db *sql.DB) sqlx.SqlConn {
 	if db == nil {
 		return nil
 	}
-	return protectSQLConn(sqlx.NewSqlConnFromDB(db, sqlx.WithAcceptable(func(err error) bool {
+	return protectSQLConn(db, sqlx.NewSqlConnFromDB(db, sqlx.WithAcceptable(func(err error) bool {
 		var driverErr *mysql.MySQLError
 		if errors.As(err, &driverErr) {
 			switch driverErr.Number {
@@ -288,7 +288,11 @@ func (r *Resource) WithinTransaction(ctx context.Context, fn func(context.Contex
 	}
 
 	return TraceTransaction(ctx, func(ctx context.Context) (err error) {
-		tx, err := r.beginTxFn(ctx, nil)
+		begin := r.beginTxFn
+		if conn := BoundConnection(ctx, r.db); conn != nil {
+			begin = conn.BeginTx
+		}
+		tx, err := begin(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin transaction: %w", err)
 		}

@@ -4,78 +4,153 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
 	"github.com/oublie6/awesome-zero-platform/server/platform/authz"
 )
 
-// Coordinator is the deployed mutation boundary for a clustered Engine. It
-// embeds all read and Enforce behavior unchanged while serializing every policy
-// write with account bootstrap/status operations that protect the same super
-// administrator invariant.
+// Coordinator is the deployed policy boundary. Keep the low-level Engine
+// private so application callers cannot bypass role-owner validation.
 type Coordinator struct {
-	*Engine
+	engine *Engine
+	roles  authz.RoleCatalog
 }
 
-func NewCoordinator(engine *Engine) (*Coordinator, error) {
-	if engine == nil || engine.db == nil {
-		return nil, fmt.Errorf("casbin engine is required")
+func NewCoordinator(engine *Engine, roles authz.RoleCatalog) (*Coordinator, error) {
+	if engine == nil || engine.db == nil || roles == nil {
+		return nil, fmt.Errorf("casbin engine and role catalog are required")
 	}
-	return &Coordinator{Engine: engine}, nil
+	return &Coordinator{engine: engine, roles: roles}, nil
+}
+
+func (c *Coordinator) requirePrincipal(ctx context.Context, subject string) error {
+	if _, err := uuid.Parse(strings.TrimSpace(subject)); err == nil {
+		return nil // Identity owns UUID account principals.
+	}
+	return c.roles.RequireRole(ctx, strings.TrimSpace(subject))
+}
+
+func (c *Coordinator) requireRole(ctx context.Context, role string) error {
+	return c.roles.RequireRole(ctx, strings.TrimSpace(role))
+}
+
+func (c *Coordinator) Enforce(ctx context.Context, subject, resource, action string) (bool, error) {
+	return c.engine.Enforce(ctx, subject, resource, action)
+}
+
+func (c *Coordinator) EngineInfo(ctx context.Context) authz.EngineInfo {
+	return c.engine.EngineInfo(ctx)
+}
+
+func (c *Coordinator) ModelText(ctx context.Context) string {
+	return c.engine.ModelText(ctx)
+}
+
+func (c *Coordinator) ValidateRawRules(ctx context.Context, rules []authz.RawRule) error {
+	return c.engine.ValidateRawRules(ctx, rules)
+}
+
+func (c *Coordinator) PermissionsForRole(ctx context.Context, role string) ([]authz.Permission, error) {
+	return c.engine.PermissionsForRole(ctx, role)
+}
+
+func (c *Coordinator) Explain(ctx context.Context, subject, resource, action string) (authz.Explanation, error) {
+	return c.engine.Explain(ctx, subject, resource, action)
 }
 
 func (c *Coordinator) AddRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.AddRoleForUser(lockCtx, accountID, role)
+		if err := c.requirePrincipal(lockCtx, accountID); err != nil {
+			return false, err
+		}
+		if err := c.requireRole(lockCtx, role); err != nil {
+			return false, err
+		}
+		return c.engine.AddRoleForUser(lockCtx, accountID, role)
 	})
 }
 
 func (c *Coordinator) DeleteRoleForUser(ctx context.Context, accountID, role string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.DeleteRoleForUser(lockCtx, accountID, role)
+		return c.engine.DeleteRoleForUser(lockCtx, accountID, role)
 	})
 }
 
 func (c *Coordinator) AddPermissionForRole(ctx context.Context, role, resource, action string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.AddPermissionForRole(lockCtx, role, resource, action)
+		if err := c.requireRole(lockCtx, role); err != nil {
+			return false, err
+		}
+		return c.engine.AddPermissionForRole(lockCtx, role, resource, action)
 	})
 }
 
 func (c *Coordinator) DeletePermissionForRole(ctx context.Context, role, resource, action string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.DeletePermissionForRole(lockCtx, role, resource, action)
+		return c.engine.DeletePermissionForRole(lockCtx, role, resource, action)
 	})
 }
 
 func (c *Coordinator) DeleteUser(ctx context.Context, accountID string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.DeleteUser(lockCtx, accountID)
+		return c.engine.DeleteUser(lockCtx, accountID)
 	})
 }
 
 func (c *Coordinator) DeleteRole(ctx context.Context, role string) (bool, error) {
 	return c.withBoolMutation(ctx, func(lockCtx context.Context) (bool, error) {
-		return c.Engine.DeleteRole(lockCtx, role)
+		return c.engine.DeleteRole(lockCtx, role)
 	})
 }
 
 func (c *Coordinator) ReplaceRawRules(ctx context.Context, rules []authz.RawRule) error {
 	return c.withMutation(ctx, func(lockCtx context.Context) error {
-		return c.Engine.ReplaceRawRules(lockCtx, rules)
+		if err := c.engine.ValidateRawRules(lockCtx, rules); err != nil {
+			return err
+		}
+		// Validate each distinct role once, under the same lock as the write.
+		required := make(map[string]struct{})
+		for _, rule := range rules {
+			subject := strings.TrimSpace(rule.Values[0])
+			if _, err := uuid.Parse(subject); err != nil {
+				required[subject] = struct{}{}
+			}
+			if strings.TrimSpace(rule.PType) == "g" {
+				required[strings.TrimSpace(rule.Values[1])] = struct{}{}
+			}
+		}
+		for role := range required {
+			if err := c.requireRole(lockCtx, role); err != nil {
+				return err
+			}
+		}
+		return c.engine.ReplaceRawRules(lockCtx, rules)
 	})
 }
 
 func (c *Coordinator) ReplacePermissionsForRole(ctx context.Context, role string, permissions []authz.Permission) error {
 	return c.withMutation(ctx, func(lockCtx context.Context) error {
-		return c.Engine.ReplacePermissionsForRole(lockCtx, role, permissions)
+		if err := c.requireRole(lockCtx, role); err != nil {
+			return err
+		}
+		return c.engine.ReplacePermissionsForRole(lockCtx, role, permissions)
 	})
 }
 
 func (c *Coordinator) ReplaceRolesForUser(ctx context.Context, accountID string, roles []string) error {
 	return c.withMutation(ctx, func(lockCtx context.Context) error {
-		return c.Engine.ReplaceRolesForUser(lockCtx, accountID, roles)
+		if err := c.requirePrincipal(lockCtx, accountID); err != nil {
+			return err
+		}
+		for _, role := range roles {
+			if err := c.requireRole(lockCtx, role); err != nil {
+				return err
+			}
+		}
+		return c.engine.ReplaceRolesForUser(lockCtx, accountID, roles)
 	})
 }
 
@@ -92,7 +167,7 @@ func (c *Coordinator) withBoolMutation(ctx context.Context, fn func(context.Cont
 func (c *Coordinator) withMutation(ctx context.Context, fn func(context.Context) error) error {
 	return database.WithAdvisoryLock(
 		ctx,
-		c.Engine.db,
+		c.engine.db,
 		authz.SuperAdminMutationLock,
 		10*time.Second,
 		fn,
@@ -106,7 +181,11 @@ var (
 )
 
 func (c *Coordinator) ListRawRules(ctx context.Context) ([]authz.RawRule, error) {
-	rules, err := loadRawRules(ctx, c.Engine.db)
+	var queryer policyQueryer = c.engine.db
+	if conn := database.BoundConnection(ctx, c.engine.db); conn != nil {
+		queryer = conn
+	}
+	rules, err := loadRawRules(ctx, queryer)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +197,7 @@ func (c *Coordinator) UsersForRole(ctx context.Context, role string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := c.Engine.buildSnapshot(rules)
+	snapshot, err := c.engine.buildSnapshot(rules)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +211,7 @@ func (c *Coordinator) RolesForUser(ctx context.Context, accountID string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := c.Engine.buildSnapshot(rules)
+	snapshot, err := c.engine.buildSnapshot(rules)
 	if err != nil {
 		return nil, err
 	}

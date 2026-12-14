@@ -90,9 +90,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	if e.cancel != nil {
 		return fmt.Errorf("authorization policy synchronizer already started")
 	}
-	e.adminMu.Lock()
-	err := e.reloadStablePolicy(ctx, 0)
-	e.adminMu.Unlock()
+	err := e.withPolicyLock(ctx, func(ctx context.Context) error {
+		return e.reloadStablePolicy(ctx, 0)
+	})
 	if err != nil {
 		return err
 	}
@@ -129,8 +129,14 @@ func (e *Engine) Ping(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
-	e.adminMu.Lock()
-	defer e.adminMu.Unlock()
+	err := e.withPolicyLock(ctx, e.pingLocked)
+	if err != nil {
+		e.setSyncError(err)
+	}
+	return err
+}
+
+func (e *Engine) pingLocked(ctx context.Context) error {
 	version, err := e.currentPolicyVersion(ctx)
 	if err != nil {
 		e.setSyncError(err)
@@ -146,18 +152,39 @@ func (e *Engine) Ping(ctx context.Context) error {
 	return nil
 }
 
+// Acquire the connection before adminMu on every database-backed policy
+// operation. Otherwise a watcher can hold adminMu while waiting for the
+// single connection already held by a coordinated writer.
+func (e *Engine) withPolicyLock(ctx context.Context, fn func(context.Context) error) error {
+	return foundationdb.WithConnection(ctx, e.db, func(ctx context.Context) error {
+		e.adminMu.Lock()
+		defer e.adminMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
+}
+
 func (e *Engine) mutateRules(ctx context.Context, transform func([]authz.RawRule) ([]authz.RawRule, error)) (bool, error) {
 	if transform == nil {
 		return false, fmt.Errorf("authorization policy transform is required")
 	}
-	e.adminMu.Lock()
-	defer e.adminMu.Unlock()
+	var changed bool
+	err := e.withPolicyLock(ctx, func(ctx context.Context) error {
+		var err error
+		changed, err = e.mutateRulesLocked(ctx, transform)
+		return err
+	})
+	return changed, err
+}
 
+func (e *Engine) mutateRulesLocked(ctx context.Context, transform func([]authz.RawRule) ([]authz.RawRule, error)) (bool, error) {
 	var nextVersion uint64
 	changed := false
 	commitAttempted := false
 	err := foundationdb.TraceTransaction(ctx, func(ctx context.Context) error {
-		tx, err := e.db.BeginTx(ctx, nil)
+		tx, err := foundationdb.BeginTx(ctx, e.db, nil)
 		if err != nil {
 			return fmt.Errorf("begin authorization policy transaction: %w", err)
 		}
@@ -234,8 +261,14 @@ func lockPolicyVersion(ctx context.Context, tx *sql.Tx) (uint64, error) {
 
 func (e *Engine) currentPolicyVersion(ctx context.Context) (uint64, error) {
 	var version uint64
-	if err := e.sqlConn.QueryRowCtx(ctx, &version, `SELECT version FROM authorization_policy_state
-		WHERE policy_key = ?`, globalPolicyKey); err != nil {
+	const query = "SELECT version FROM authorization_policy_state WHERE policy_key = ?"
+	var err error
+	if conn := foundationdb.BoundConnection(ctx, e.db); conn != nil {
+		err = foundationdb.ScanBoundRow(ctx, conn, query, []any{globalPolicyKey}, &version)
+	} else {
+		err = e.sqlConn.QueryRowCtx(ctx, &version, query, globalPolicyKey)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("read authorization policy version: %w", err)
 	}
 	return version, nil
@@ -287,7 +320,7 @@ func replaceRawRulesTx(ctx context.Context, tx *sql.Tx, rules []authz.RawRule) e
 // readPolicySnapshot reads version and rules in one MySQL MVCC snapshot.
 func (e *Engine) readPolicySnapshot(ctx context.Context) (version uint64, rules []authz.RawRule, err error) {
 	err = foundationdb.TraceTransaction(ctx, func(ctx context.Context) error {
-		tx, err := e.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		tx, err := foundationdb.BeginTx(ctx, e.db, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 		if err != nil {
 			return err
 		}
@@ -358,12 +391,19 @@ func (e *Engine) reloadCommittedVersion(parent context.Context, version uint64) 
 func (e *Engine) reconcilePolicyVersion(parent context.Context, hintedVersion uint64) {
 	ctx, cancel := context.WithTimeout(parent, e.cluster.ReloadTimeout)
 	defer cancel()
-	e.adminMu.Lock()
-	defer e.adminMu.Unlock()
+	err := e.withPolicyLock(ctx, func(ctx context.Context) error {
+		return e.reconcileLocked(ctx, hintedVersion)
+	})
+	if err != nil && parent.Err() == nil {
+		e.setSyncError(err)
+	}
+}
+
+func (e *Engine) reconcileLocked(ctx context.Context, hintedVersion uint64) error {
 	version, err := e.currentPolicyVersion(ctx)
 	if err != nil {
 		e.setSyncError(err)
-		return
+		return nil
 	}
 	// Pub/Sub is only a wake-up hint. The database is authoritative.
 	if hintedVersion > version {
@@ -373,13 +413,13 @@ func (e *Engine) reconcilePolicyVersion(parent context.Context, hintedVersion ui
 	local, _, syncErr, lastSync, _ := e.syncSnapshot()
 	if version == local && syncErr == nil && !lastSync.IsZero() {
 		e.setSyncSuccess(time.Now().UTC())
-		return
+		return nil
 	}
 	if version < local {
 		e.setSyncError(fmt.Errorf("authorization policy version regressed"))
-		return
+		return nil
 	}
-	_ = e.reloadStablePolicy(ctx, version)
+	return e.reloadStablePolicy(ctx, version)
 }
 
 func (e *Engine) watchPolicyChanges(ctx context.Context) {

@@ -217,7 +217,13 @@ func New(configFile string) (*App, error) {
 	}
 
 	var authorizationAdmin authz.Administrator
+	var adminStore *mysqlstore.Store
 	if cfg.Authorization.Enabled {
+		adminStore, err = mysqlstore.New(mysqlResource.DB())
+		if err != nil {
+			closeResources()
+			return nil, fmt.Errorf("initialize admin role catalog: %w", err)
+		}
 		authorizationEngine, err = casbinmysql.NewClustered(
 			mysqlResource.DB(),
 			redisClient.Client(),
@@ -240,7 +246,7 @@ func New(configFile string) (*App, error) {
 		}
 		checker.AddProbe(authorizationEngine)
 
-		authorizationCoordinator, err := casbinmysql.NewCoordinator(authorizationEngine)
+		authorizationCoordinator, err := casbinmysql.NewCoordinator(authorizationEngine, adminStore)
 		if err != nil {
 			closeResources()
 			return nil, fmt.Errorf("initialize authorization policy coordinator: %w", err)
@@ -257,16 +263,11 @@ func New(configFile string) (*App, error) {
 	}
 
 	if cfg.Admin.Enabled {
-		store, err := mysqlstore.New(mysqlResource.DB())
-		if err != nil {
-			closeResources()
-			return nil, fmt.Errorf("initialize admin store: %w", err)
-		}
 		adminService, err := admin.NewService(
 			svcCtx.Identity,
 			authorizationAdmin,
 			sessionAdmin,
-			store,
+			adminStore,
 			admin.Config{BootstrapToken: cfg.Admin.BootstrapToken},
 		)
 		if err != nil {

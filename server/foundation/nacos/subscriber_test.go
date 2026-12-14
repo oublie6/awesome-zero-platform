@@ -290,3 +290,63 @@ func TestPublicValidatorCanUnsubscribe(t *testing.T) {
 		t.Fatal("old unsubscribe canceled replacement")
 	}
 }
+
+func TestSlowValidFollowedByInvalidKeepsLastGood(t *testing.T) {
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s := &validatedSubscriber{value: "v1", validate: func(raw string) bool {
+		if raw == "v2" {
+			close(entered)
+			<-release
+		}
+		return raw != "invalid"
+	}}
+	go func() {
+		s.applyWatch("v2", func() {})
+		close(done)
+	}()
+	<-entered
+	s.applyWatch("invalid", func() {})
+	close(release)
+	<-done
+	if got, _ := s.Value(); got != "v2" {
+		t.Fatalf("last valid observation lost: %q", got)
+	}
+}
+
+func TestInstallValidFollowedByInvalidKeepsLastGood(t *testing.T) {
+	reader := scheduledReader{
+		listen: func(p vo.ConfigParam) error {
+			p.OnChange("", "", "", "v2")
+			p.OnChange("", "", "", "invalid")
+			return nil
+		},
+		get:    func(vo.ConfigParam) (string, error) { return "v1", nil },
+		cancel: func(vo.ConfigParam) error { return nil },
+	}
+	s := &validatedSubscriber{client: reader, value: "v1", validate: func(raw string) bool { return raw != "invalid" }}
+	defer s.Close()
+	if err := s.AddListener(func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Value(); got != "v2" {
+		t.Fatalf("last valid installation observation lost: %q", got)
+	}
+}
+
+func TestInstallOverflowFailsAndCancels(t *testing.T) {
+	canceled := false
+	reader := scheduledReader{
+		listen: func(p vo.ConfigParam) error {
+			for i := 0; i <= maxInstallEvents; i++ {
+				p.OnChange("", "", "", "v2")
+			}
+			return nil
+		},
+		get:    func(vo.ConfigParam) (string, error) { return "v1", nil },
+		cancel: func(vo.ConfigParam) error { canceled = true; return nil },
+	}
+	s := &validatedSubscriber{client: reader, value: "v1", validate: func(string) bool { return true }}
+	if err := s.AddListener(func() {}); err == nil || !canceled {
+		t.Fatal("overflow must fail and cancel the subscription")
+	}
+}

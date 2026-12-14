@@ -196,6 +196,9 @@ func (f *fakeAdminAuthorization) ListRawRules(context.Context) ([]authz.RawRule,
 }
 func (f *fakeAdminAuthorization) ValidateRawRules(context.Context, []authz.RawRule) error { return nil }
 func (f *fakeAdminAuthorization) ReplaceRawRules(context.Context, []authz.RawRule) error  { return nil }
+func (f *fakeAdminAuthorization) DeleteRole(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (f *fakeAdminAuthorization) RolesForUser(_ context.Context, accountID string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

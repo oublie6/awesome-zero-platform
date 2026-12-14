@@ -118,6 +118,19 @@ func (s *Store) GetRole(ctx context.Context, code string) (admin.Role, error) {
 	return s.GetRoleFresh(ctx, code)
 }
 
+// RequireRole is the narrow authz role-owner contract. The exact code check
+// prevents case-insensitive MySQL aliases from becoming distinct Casbin roles.
+func (s *Store) RequireRole(ctx context.Context, code string) error {
+	role, err := s.GetRole(ctx, code)
+	if err != nil {
+		return err
+	}
+	if role.Code != code {
+		return admin.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) GetRoleFresh(ctx context.Context, code string) (admin.Role, error) {
 	var record roleRow
 	err := s.conn.QueryRowCtx(ctx, &record, `SELECT role_code, display_name, description, is_system, created_at, updated_at

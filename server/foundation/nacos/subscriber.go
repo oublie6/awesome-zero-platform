@@ -17,6 +17,16 @@ type configReader interface {
 	CancelListenConfig(vo.ConfigParam) error
 }
 
+// Installation callbacks cannot synchronously invoke user code under lifecycle.
+// Bound the temporary buffer; on overflow fail subscription rather than lose
+// an unvalidated event that might contain the last valid configuration.
+const maxInstallEvents = 64
+
+type configObservation struct {
+	generation uint64
+	value      string
+}
+
 // validatedSubscriber supplies only validated last-good text to go-zero.
 // It must be closed before the owning Nacos client.
 type validatedSubscriber struct {
@@ -25,18 +35,19 @@ type validatedSubscriber struct {
 	validate func(string) bool
 
 	// lifecycle serializes SDK installation and removal, never user validation.
-	lifecycle     sync.Mutex
-	mu            sync.Mutex
-	value         string
-	generation    uint64
-	listening     bool
-	installing    bool
-	pending       string
-	pendingWatch  bool
-	closed        bool
-	closeErr      error
-	notifying     bool
-	notifyPending bool
+	lifecycle       sync.Mutex
+	mu              sync.Mutex
+	value           string
+	observed        uint64
+	accepted        uint64
+	listening       bool
+	installing      bool
+	pending         []configObservation
+	installOverflow bool
+	closed          bool
+	closeErr        error
+	notifying       bool
+	notifyPending   bool
 }
 
 func (s *validatedSubscriber) Value() (string, error) {
@@ -48,34 +59,44 @@ func (s *validatedSubscriber) Value() (string, error) {
 	return s.value, nil
 }
 
-// Even invalid and duplicate observations supersede an older catch-up read.
 func (s *validatedSubscriber) applyWatch(value string, listener func()) {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.installOverflow {
 		s.mu.Unlock()
 		return
 	}
-	s.generation++
-	generation := s.generation
+	s.observed++
+	event := configObservation{generation: s.observed, value: value}
 	if s.installing {
-		s.pending, s.pendingWatch = value, true
+		if len(s.pending) == maxInstallEvents {
+			s.installOverflow = true
+		} else {
+			s.pending = append(s.pending, event)
+		}
 		s.mu.Unlock()
 		return
 	}
 	s.mu.Unlock()
-	s.apply(value, generation, listener)
+	s.apply(event, false, listener)
 }
 
-func (s *validatedSubscriber) apply(value string, generation uint64, listener func()) {
-	if !s.validate(value) {
+func (s *validatedSubscriber) apply(event configObservation, catchup bool, listener func()) {
+	// Invalid observations fence stale catch-up reads, not valid watch events.
+	// Validation is always outside both internal locks.
+	if !s.validate(event.value) {
 		return
 	}
 	s.mu.Lock()
-	if s.closed || generation != s.generation || value == s.value {
+	if s.closed || s.installOverflow || event.generation < s.accepted || (catchup && event.generation != s.observed) {
 		s.mu.Unlock()
 		return
 	}
-	s.value = value
+	s.accepted = event.generation
+	if event.value == s.value {
+		s.mu.Unlock()
+		return
+	}
+	s.value = event.value
 	s.notifyPending = true
 	if s.notifying {
 		s.mu.Unlock()
@@ -109,7 +130,7 @@ func (s *validatedSubscriber) AddListener(listener func()) error {
 		return fmt.Errorf("Nacos configuration listener unavailable")
 	}
 	s.listening, s.installing = true, true
-	generation := s.generation
+	generation := s.observed
 	s.param.OnChange = func(_, _, _, data string) {
 		s.applyWatch(data, listener)
 	}
@@ -118,18 +139,24 @@ func (s *validatedSubscriber) AddListener(listener func()) error {
 	err := s.client.ListenConfig(param)
 	s.mu.Lock()
 	s.installing = false
-	pending, observed, observedGeneration := s.pending, s.pendingWatch, s.generation
-	s.pending, s.pendingWatch = "", false
+	if err != nil {
+		s.installOverflow = true
+	}
+	pending, overflow := s.pending, s.installOverflow
+	s.pending = nil
 	s.mu.Unlock()
 	s.lifecycle.Unlock()
-	if err != nil {
+	if err != nil || overflow {
+		// Cancel even when SDK installation has an ambiguous outcome. The
+		// owner remains reserved if cancellation fails.
+		_ = s.Close()
 		return fmt.Errorf("Nacos configuration subscription failed")
 	}
-	if observed {
-		s.apply(pending, observedGeneration, listener)
+	for _, event := range pending {
+		s.apply(event, false, listener)
 	}
 	if current, err := s.client.GetConfig(param); err == nil {
-		s.apply(current, generation, listener)
+		s.apply(configObservation{generation: generation, value: current}, true, listener)
 	}
 	return nil
 }
