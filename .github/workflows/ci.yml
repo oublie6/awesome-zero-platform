@@ -246,7 +246,8 @@ jobs:
         run: |
           bash scripts/ci-kafka-tls.sh
           docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml up -d --wait --wait-timeout 360
-          docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:19092 --alter --add-config 'SCRAM-SHA-256=[password=pc-ci-only-password],SCRAM-SHA-512=[password=pc-ci-only-password]' --entity-type users --entity-name pc
+          docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:19092 --alter --add-config 'SCRAM-SHA-256=[password=pc-ci-only-password]' --entity-type users --entity-name pc
+          docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:19092 --alter --add-config 'SCRAM-SHA-512=[password=pc-ci-only-password]' --entity-type users --entity-name pc
           docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic pc-external-test --partitions 1 --replication-factor 1
       - name: Real PostgreSQL, Kafka and Nacos integration
         working-directory: server
