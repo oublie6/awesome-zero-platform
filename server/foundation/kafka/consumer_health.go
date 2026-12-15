@@ -18,6 +18,10 @@ func (c *Consumer) sampleLoop(ctx context.Context, g *kafkago.Generation, assign
 			return
 		}
 		c.mu.Lock()
+		if ctx.Err() != nil || c.status.State != ConsumerRunning {
+			c.mu.Unlock()
+			return
+		}
 		if ready {
 			c.status.LastGroupOK = time.Now()
 		} else {

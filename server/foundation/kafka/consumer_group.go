@@ -74,6 +74,13 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 		c.sampleLoop(intake, g, assignments)
 	}()
 	<-intake.Done()
+	c.mu.Lock()
+	c.status.LastGroupOK = time.Time{}
+	c.status.LagAvailable = false
+	if !c.stopping {
+		c.status.State = ConsumerJoining
+	}
+	c.mu.Unlock()
 	workers.Wait()
 	<-sampleDone
 }
@@ -248,14 +255,16 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 			return errIntake
 		case c.slots <- struct{}{}:
 		}
-		if intake.Err() != nil || active.Err() != nil {
+		// Admission linearizes with BeginStop under the same short lock.
+		c.mu.Lock()
+		if c.stopping || intake.Err() != nil || active.Err() != nil {
+			c.mu.Unlock()
 			<-c.slots
 			return errIntake
 		}
-		attempts++
-		c.mu.Lock()
 		c.status.InFlight++
 		c.mu.Unlock()
+		attempts++
 		started := time.Now()
 		handlerErr = c.handle(active, msg, handler)
 		c.observe("handler", time.Since(started))

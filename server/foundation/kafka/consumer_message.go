@@ -56,6 +56,9 @@ func (c *Consumer) handle(active context.Context, msg kafkago.Message, handler H
 			span.SetStatus(codes.Error, "handler failed")
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return handler(ctx, copyMessage(msg))
 }
 

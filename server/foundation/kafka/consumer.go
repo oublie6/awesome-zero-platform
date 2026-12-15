@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"sync"
 	"time"
@@ -308,6 +309,12 @@ func (c *Consumer) Run(ctx context.Context, handler Handler) (runErr error) {
 }
 
 func permanentKafka(err error) bool {
+	var unknownCA x509.UnknownAuthorityError
+	var wrongHost x509.HostnameError
+	var invalidCert x509.CertificateInvalidError
+	if errors.As(err, &unknownCA) || errors.As(err, &wrongHost) || errors.As(err, &invalidCert) {
+		return true
+	}
 	for _, code := range []kafkago.Error{
 		kafkago.SASLAuthenticationFailed, kafkago.UnsupportedSASLMechanism,
 		kafkago.TopicAuthorizationFailed, kafkago.GroupAuthorizationFailed,
