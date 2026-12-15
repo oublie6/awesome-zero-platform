@@ -32,3 +32,6 @@ deploy-runtime/
 # Logs
 *.log
 logs/
+
+# Disposable Kafka integration TLS material
+/deploy/integration-external/kafka-tls/

@@ -103,3 +103,7 @@ Round 5 report docs/reports/pc-0001-round5-acceptance-9768fa9.md confirms R4-01 
 ## Stage 01 Kafka Consumer design (2026-12-15)
 
 User-authorized [detailed design](../architecture/kafka-consumer-design.md) for the next remaining PC-0001 capability. Design-only checkpoint: preserve existing Producer contract, use pinned kafka-go group generation rather than kq.Queue for strict after-success commit and partition isolation. Implementation, CI and independent acceptance remain pending; no main/deployment changes. Round 6 historical acceptance unchanged; PC-0001 remains in_progress.
+
+## Stage 01 Kafka Consumer development candidate (2026-12-15)
+
+Implemented pinned kafka-go group/generation and exact-position Conn batch fetch, synchronous after-success commits, retry/park/DLQ, TLS/SASL, cached group readiness and committed lag, typed named consumer resources, explicit app Handler binding, drain-before-dependencies, bounded metrics and W3C traces. Added unit/real consumer group, restart, reset, DLQ and SASL/TLS fixtures to external integration; original producer contract preserved. The source candidate has not yet passed compilation, tidy, gofmt, CI or independent acceptance in the current environment. C01–C12 remain the target; actual crash/response-loss, retention deletion, network fault, non-cooperative shutdown, trace propagation, large-message and sustained resource measurements must still be verified, and additional regressions added where needed. No deployment, main change, or Goal completion.
