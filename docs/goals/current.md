@@ -99,3 +99,7 @@ Round 4 independent report docs/reports/pc-0001-round4-acceptance-70029d4.md con
 ## Round 5 repair candidate
 
 Round 5 report docs/reports/pc-0001-round5-acceptance-9768fa9.md confirms R4-01 PASS and identifies R5-01 (P2), a historical UUID policy compatibility issue. Canonicalize stored account subjects consistently for snapshots, authoritative reads and mutation transforms. Collapse equivalent stored rules without relaxing strict duplicate checks on new imports; retain role casing, malformed-row validation, no-op semantics and versioned persistence. Add snapshot and disposable database regressions. No standalone migration, schema, dependency or main changes. Exact candidate CI and independent acceptance required; PC-0001 remains in_progress.
+
+## Stage 01 Kafka Consumer design (2026-12-15)
+
+User-authorized [detailed design](../architecture/kafka-consumer-design.md) for the next remaining PC-0001 capability. Design-only checkpoint: preserve existing Producer contract, use pinned kafka-go group generation rather than kq.Queue for strict after-success commit and partition isolation. Implementation, CI and independent acceptance remain pending; no main/deployment changes. Round 6 historical acceptance unchanged; PC-0001 remains in_progress.
