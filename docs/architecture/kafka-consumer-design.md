@@ -158,3 +158,9 @@ E. gofmt、go mod tidy parity、unit/race/build、全量 ci/full、真实 extern
 ## 11. 兼容与回退
 
 新配置缺省关闭（map 不存在）。不修改原 producer API、topic/ACL 或数据库；不自动创建主题、修改已存在 group offsets、重置数据或开启线上消费。部署时先准备 ACL、主题、业务幂等、资源预算和隔离测试 group；回退先正常停止新 Consumer，再删除新配置并回退代码。已提交 offset/业务副作用不会随代码回退自动撤销，任何重放或重置需要单独业务授权。阶段 01 仅设计，未运行测试、未改生产代码、未发布镜像；后续以实际 CI 和独立验收为准。
+
+## 12. Implementation checkpoint adjustment (2026-12-15)
+
+Pinned reader.go lines 1380–1406 and 1455–1479 confirm both runtime and initialization paths can silently skip an expired absolute offset even with OffsetOutOfRangeError enabled. Therefore use the existing kafka-go Conn.ReadBatchWith and explicit absolute cursor instead of high-level Reader. One synchronous fetch/processing loop per assigned partition, no additional prefetch queue (ReaderQueueCapacity must be 1). A successful EOF can move only the local cursor across compacted tail records; only successful handler or confirmed DLQ plus explicit generation commit changes broker position. Network I/O uses bounded deadlines; the legacy SASL handshake gets a fallback socket deadline where SDK has none. The SDK still owns group protocol and fencing. Initial latest is resolved on assignment without a committed offset; if no message is ever confirmed, a subsequent assignment can resolve a newer log end, consistent with Kafka offset-reset semantics. Configure earliest if that is unacceptable. No new Kafka SDK. SCRAM activates existing kafka-go transitive modules; exact tidy parity remains a CI gate.
+
+This is a source candidate, not verified implementation. Remaining resource wiring, tests and full evidence are separate incremental checkpoints; all C01–C12 gates remain required.
