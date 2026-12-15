@@ -43,6 +43,7 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 	}
 	c.status.State = ConsumerRunning
 	c.status.Assigned = len(assignments)
+	c.status.Recovering = len(assignments)
 	c.status.LastGroupOK = time.Time{}
 	c.status.LagAvailable = false
 	c.mu.Unlock()
@@ -79,7 +80,7 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 
 func (c *Consumer) partitionLoop(active, intake context.Context, g *kafkago.Generation, a kafkago.PartitionAssignment, handler Handler) {
 	next := a.Offset
-	recovering := false
+	recovering := true
 	setRecovering := func(value bool) {
 		if recovering == value {
 			return

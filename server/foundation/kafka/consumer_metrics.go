@@ -77,7 +77,7 @@ func (c *Consumer) DetachMetrics() {
 	// immutable for the entire Run lifetime.
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.status.State != ConsumerStopped && c.status.State != ConsumerFailed {
+	if c.started && c.status.State != ConsumerStopped && c.status.State != ConsumerFailed {
 		return
 	}
 	if c.metrics != nil {

@@ -22,6 +22,7 @@ type Config struct {
 	PostgreSQL map[string]database.PostgreSQLConfig `json:",optional"`
 	Redis      map[string]cache.Config              `json:",optional"`
 	Kafka      map[string]kafka.Config              `json:",optional"`
+	KafkaConsumers map[string]kafka.ConsumerConfig `json:",optional"`
 	Nacos      map[string]nacos.Config              `json:",optional"`
 	HTTP       map[string]httpclient.Config         `json:",optional"`
 }
@@ -34,7 +35,7 @@ type Bindings struct {
 }
 
 func (c Config) Configured() bool {
-	return len(c.MySQL)+len(c.Redis)+len(c.DM)+len(c.PostgreSQL)+len(c.Kafka)+len(c.Nacos)+len(c.HTTP) != 0
+	return len(c.MySQL)+len(c.Redis)+len(c.DM)+len(c.PostgreSQL)+len(c.Kafka)+len(c.KafkaConsumers)+len(c.Nacos)+len(c.HTTP) != 0
 }
 
 var validName = regexp.MustCompile("^[a-z][a-z0-9_-]{0,63}$")
@@ -72,6 +73,7 @@ func (c Config) Prepare(b Bindings) (Config, error) {
 		PostgreSQL: make(map[string]database.PostgreSQLConfig, len(c.PostgreSQL)),
 		Redis:      make(map[string]cache.Config, len(c.Redis)),
 		Kafka:      make(map[string]kafka.Config, len(c.Kafka)),
+		KafkaConsumers: make(map[string]kafka.ConsumerConfig, len(c.KafkaConsumers)),
 		Nacos:      make(map[string]nacos.Config, len(c.Nacos)),
 		HTTP:       make(map[string]httpclient.Config, len(c.HTTP)),
 	}
@@ -139,6 +141,22 @@ func (c Config) Prepare(b Bindings) (Config, error) {
 		}
 		cfg.Brokers = append([]string(nil), cfg.Brokers...)
 		out.Kafka[name] = cfg
+	}
+	seenConsumers := make(map[string]bool, len(c.KafkaConsumers))
+	for _, name := range sortedKeys(c.KafkaConsumers) {
+		if !validName.MatchString(name) {
+			return Config{}, fmt.Errorf("invalid Kafka consumer resource name")
+		}
+		cfg := c.KafkaConsumers[name].Prepare()
+		if err := cfg.Validate(); err != nil {
+			return Config{}, fmt.Errorf("kafka-consumer/%s: %w", name, err)
+		}
+		identity := cfg.Identity()
+		if seenConsumers[identity] {
+			return Config{}, fmt.Errorf("duplicate Kafka consumer subscription")
+		}
+		seenConsumers[identity] = true
+		out.KafkaConsumers[name] = cfg
 	}
 	for _, name := range sortedKeys(c.Nacos) {
 		if !validName.MatchString(name) {

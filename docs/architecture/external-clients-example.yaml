@@ -29,6 +29,21 @@ Resources:
       Brokers: ["kafka:9092"]
       Topic: platform-events
       Optional: true
+  # Consumers require an explicit application Handler binding; the stock
+  # app-api rejects configured but unbound consumers.
+  # KafkaConsumers:
+  #   orders:
+  #     Brokers: ["kafka:9093"]
+  #     Topic: order-events
+  #     Group: order-service-v1
+  #     Optional: false
+  #     OffsetReset: earliest
+  #     Security:
+  #       TLS: true
+  #       CAFile: /run/secrets/kafka/ca.pem
+  #       SASL: SCRAM-SHA-512
+  #       UsernameEnv: KAFKA_ORDERS_USER
+  #       PasswordEnv: KAFKA_ORDERS_PASSWORD
   Nacos:
     internal:
       Servers:

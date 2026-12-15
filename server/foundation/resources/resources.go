@@ -32,6 +32,10 @@ type Resources struct {
 	postgres  map[string]sqlx.SqlConn
 	redis     map[string]cache.Handle
 	kafka     map[string]*kafka.Client
+	consumers map[string]*kafka.Consumer
+	consumerMu sync.Mutex
+	consumersStarted bool
+	consumersStopping bool
 	nacos     map[string]*nacos.Client
 	http      map[string]*httpclient.Client
 	probes    []readiness.Probe
@@ -59,6 +63,7 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 		postgres: make(map[string]sqlx.SqlConn),
 		redis:    make(map[string]cache.Handle),
 		kafka:    make(map[string]*kafka.Client),
+		consumers: make(map[string]*kafka.Consumer),
 		nacos:    make(map[string]*nacos.Client),
 		http:     make(map[string]*httpclient.Client),
 	}
@@ -207,6 +212,20 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 			r.probes = append(r.probes, probe{name: "http/" + name, ping: h.Ping})
 		}
 	}
+	for _, name := range sortedKeys(cfg.KafkaConsumers) {
+		if ctx.Err() != nil {
+			return fail("kafka-consumer", name)
+		}
+		item := cfg.KafkaConsumers[name]
+		h, err := kafka.OpenConsumer(ctx, item)
+		if err != nil {
+			return fail("kafka-consumer", name)
+		}
+		r.consumers[name] = h
+		if !item.Optional {
+			r.probes = append(r.probes, probe{name: "kafka-consumer/" + name, ping: h.Ready})
+		}
+	}
 	return r, nil
 }
 
@@ -321,7 +340,15 @@ func (r *Resources) Close() error {
 	if r == nil {
 		return nil
 	}
+	if err := r.StopConsumers(context.Background()); err != nil {
+		// Do not release a Handler's borrowed dependencies while it is active.
+		// A later Close can finish after cooperative cleanup completes.
+		return err
+	}
 	r.closeOnce.Do(func() {
+		for _, name := range sortedKeys(r.consumers) {
+			r.consumers[name].DetachMetrics()
+		}
 		r.closed.Store(true)
 		for i := len(r.closers) - 1; i >= 0; i-- {
 			if err := r.closers[i](); err != nil {

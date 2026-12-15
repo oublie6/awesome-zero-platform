@@ -17,6 +17,7 @@ import (
 	"github.com/oublie6/awesome-zero-platform/server/foundation/cache"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/database"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/httpmiddleware"
+	"github.com/oublie6/awesome-zero-platform/server/foundation/kafka"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/nacos"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/observability"
 	"github.com/oublie6/awesome-zero-platform/server/foundation/readiness"
@@ -54,6 +55,12 @@ type App struct {
 }
 
 func New(configFile string) (*App, error) {
+	return NewWithKafkaHandlers(configFile, nil)
+}
+
+// NewWithKafkaHandlers explicitly binds business handlers after application
+// dependencies are assembled. The standalone platform has no implicit handler.
+func NewWithKafkaHandlers(configFile string, bind func(*svc.ServiceContext) (map[string]kafka.Handler, error)) (*App, error) {
 	ctx := context.Background()
 
 	cfg, err := config.Load(configFile)
@@ -287,6 +294,15 @@ func New(configFile string) (*App, error) {
 		server.AddRoutes([]rest.Route{{Method: http.MethodGet, Path: cfg.Observability.Metrics.Path, Handler: metrics.Handler().ServeHTTP}})
 	}
 
+	var consumers map[string]kafka.Handler
+	if bind != nil {
+		consumers, err = bind(svcCtx)
+		if err != nil {
+			closeResources()
+			return nil, fmt.Errorf("bind Kafka consumer handlers failed")
+		}
+	}
+
 	var registrar *nacos.Registrar
 	if bindings.Registration.Enabled() {
 		registry, err := owned.Nacos(bindings.Registration.Nacos)
@@ -332,6 +348,14 @@ func New(configFile string) (*App, error) {
 		}
 	}
 
+	if err := owned.StartConsumers(ctx, consumers, metrics.Registerer(), cfg.Observability.Metrics.Namespace); err != nil {
+		if registrar != nil {
+			_ = registrar.Close()
+		}
+		closeResources()
+		return nil, err
+	}
+
 	return &App{
 		Config:    cfg,
 		server:    server,
@@ -361,6 +385,10 @@ func (a *App) Stop() {
 			if err := a.registrar.Close(); err != nil {
 				fmt.Println("Nacos deregistration failed; closing ephemeral SDK session")
 			}
+		}
+		if err := a.owned.StopConsumers(context.Background()); err != nil {
+			fmt.Println("Kafka consumer drain incomplete; dependent resources retained until process exit")
+			return
 		}
 		if a.realtime != nil {
 			_ = a.realtime.Close(context.Background())
