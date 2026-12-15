@@ -26,23 +26,23 @@ type Openers struct {
 // Resources owns pools for the lifetime of an application. Its maps are
 // immutable after construction. Consumers must not close borrowed clients.
 type Resources struct {
-	mysql     map[string]database.Handle
-	sql       map[string]sqlx.SqlConn
-	dm        map[string]sqlx.SqlConn
-	postgres  map[string]sqlx.SqlConn
-	redis     map[string]cache.Handle
-	kafka     map[string]*kafka.Client
-	consumers map[string]*kafka.Consumer
-	consumerMu sync.Mutex
-	consumersStarted bool
+	mysql             map[string]database.Handle
+	sql               map[string]sqlx.SqlConn
+	dm                map[string]sqlx.SqlConn
+	postgres          map[string]sqlx.SqlConn
+	redis             map[string]cache.Handle
+	kafka             map[string]*kafka.Client
+	consumers         map[string]*kafka.Consumer
+	consumerMu        sync.Mutex
+	consumersStarted  bool
 	consumersStopping bool
-	nacos     map[string]*nacos.Client
-	http      map[string]*httpclient.Client
-	probes    []readiness.Probe
-	closers   []func() error
-	closed    atomic.Bool
-	closeOnce sync.Once
-	closeErr  error
+	nacos             map[string]*nacos.Client
+	http              map[string]*httpclient.Client
+	probes            []readiness.Probe
+	closers           []func() error
+	closed            atomic.Bool
+	closeOnce         sync.Once
+	closeErr          error
 }
 
 func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) (*Resources, error) {
@@ -57,15 +57,15 @@ func Open(ctx context.Context, spec Config, bindings Bindings, openers Openers) 
 		openers.Redis = cache.Open
 	}
 	r := &Resources{
-		mysql:    make(map[string]database.Handle),
-		sql:      make(map[string]sqlx.SqlConn),
-		dm:       make(map[string]sqlx.SqlConn),
-		postgres: make(map[string]sqlx.SqlConn),
-		redis:    make(map[string]cache.Handle),
-		kafka:    make(map[string]*kafka.Client),
+		mysql:     make(map[string]database.Handle),
+		sql:       make(map[string]sqlx.SqlConn),
+		dm:        make(map[string]sqlx.SqlConn),
+		postgres:  make(map[string]sqlx.SqlConn),
+		redis:     make(map[string]cache.Handle),
+		kafka:     make(map[string]*kafka.Client),
 		consumers: make(map[string]*kafka.Consumer),
-		nacos:    make(map[string]*nacos.Client),
-		http:     make(map[string]*httpclient.Client),
+		nacos:     make(map[string]*nacos.Client),
+		http:      make(map[string]*httpclient.Client),
 	}
 	fail := func(kind, name string) (*Resources, error) {
 		_ = r.Close()

@@ -38,8 +38,8 @@ func (c *Consumer) AttachMetrics(reg prometheus.Registerer, namespace, name stri
 	}
 	metrics.collectors = []prometheus.Collector{metrics.events, metrics.durations}
 	for _, gauge := range []struct {
-		name string
-		help string
+		name  string
+		help  string
 		value func(ConsumerStatus) float64
 	}{
 		{"assigned", "Assigned partitions.", func(s ConsumerStatus) float64 { return float64(s.Assigned) }},

@@ -17,14 +17,14 @@ import (
 const DefaultName = "platform"
 
 type Config struct {
-	MySQL      map[string]database.Config           `json:",optional"`
-	DM         map[string]database.DMConfig         `json:",optional"`
-	PostgreSQL map[string]database.PostgreSQLConfig `json:",optional"`
-	Redis      map[string]cache.Config              `json:",optional"`
-	Kafka      map[string]kafka.Config              `json:",optional"`
-	KafkaConsumers map[string]kafka.ConsumerConfig `json:",optional"`
-	Nacos      map[string]nacos.Config              `json:",optional"`
-	HTTP       map[string]httpclient.Config         `json:",optional"`
+	MySQL          map[string]database.Config           `json:",optional"`
+	DM             map[string]database.DMConfig         `json:",optional"`
+	PostgreSQL     map[string]database.PostgreSQLConfig `json:",optional"`
+	Redis          map[string]cache.Config              `json:",optional"`
+	Kafka          map[string]kafka.Config              `json:",optional"`
+	KafkaConsumers map[string]kafka.ConsumerConfig      `json:",optional"`
+	Nacos          map[string]nacos.Config              `json:",optional"`
+	HTTP           map[string]httpclient.Config         `json:",optional"`
 }
 
 type Bindings struct {
@@ -68,14 +68,14 @@ func password(value, env string) (string, error) {
 // is opened. Do not log the returned configuration: it contains credentials.
 func (c Config) Prepare(b Bindings) (Config, error) {
 	out := Config{
-		MySQL:      make(map[string]database.Config, len(c.MySQL)),
-		DM:         make(map[string]database.DMConfig, len(c.DM)),
-		PostgreSQL: make(map[string]database.PostgreSQLConfig, len(c.PostgreSQL)),
-		Redis:      make(map[string]cache.Config, len(c.Redis)),
-		Kafka:      make(map[string]kafka.Config, len(c.Kafka)),
+		MySQL:          make(map[string]database.Config, len(c.MySQL)),
+		DM:             make(map[string]database.DMConfig, len(c.DM)),
+		PostgreSQL:     make(map[string]database.PostgreSQLConfig, len(c.PostgreSQL)),
+		Redis:          make(map[string]cache.Config, len(c.Redis)),
+		Kafka:          make(map[string]kafka.Config, len(c.Kafka)),
 		KafkaConsumers: make(map[string]kafka.ConsumerConfig, len(c.KafkaConsumers)),
-		Nacos:      make(map[string]nacos.Config, len(c.Nacos)),
-		HTTP:       make(map[string]httpclient.Config, len(c.HTTP)),
+		Nacos:          make(map[string]nacos.Config, len(c.Nacos)),
+		HTTP:           make(map[string]httpclient.Config, len(c.HTTP)),
 	}
 	for _, name := range sortedKeys(c.MySQL) {
 		if !validName.MatchString(name) {

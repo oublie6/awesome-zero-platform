@@ -31,12 +31,12 @@ var ErrPermanent = errors.New("permanent Kafka handler failure")
 type ConsumerState string
 
 const (
-	ConsumerCreated ConsumerState = "created"
-	ConsumerJoining ConsumerState = "joining"
-	ConsumerRunning ConsumerState = "running"
+	ConsumerCreated  ConsumerState = "created"
+	ConsumerJoining  ConsumerState = "joining"
+	ConsumerRunning  ConsumerState = "running"
 	ConsumerDraining ConsumerState = "draining"
-	ConsumerStopped ConsumerState = "stopped"
-	ConsumerFailed ConsumerState = "failed"
+	ConsumerStopped  ConsumerState = "stopped"
+	ConsumerFailed   ConsumerState = "failed"
 )
 
 type ConsumerStatus struct {
@@ -99,13 +99,13 @@ func OpenConsumer(ctx context.Context, cfg ConsumerConfig) (*Consumer, error) {
 		intake: intake, stopIntake: stopIntake, force: force, forceCancel: forceCancel,
 		done: make(chan struct{}), slots: make(chan struct{}, cfg.MaxConcurrentHandlers),
 		commitGate: make(chan struct{}, 1),
-		status: ConsumerStatus{State: ConsumerCreated},
+		status:     ConsumerStatus{State: ConsumerCreated},
 	}
 	if cfg.DeadLetter.Enabled {
 		c.writer = &kafkago.Writer{
 			Addr: kafkago.TCP(cfg.Brokers...), Topic: cfg.DeadLetter.Topic,
 			Transport: transport, RequiredAcks: kafkago.RequireAll,
-			MaxAttempts: 1, BatchSize: 1, BatchBytes: int64(cfg.FetchMaxBytes)+4096,
+			MaxAttempts: 1, BatchSize: 1, BatchBytes: int64(cfg.FetchMaxBytes) + 4096,
 			ReadTimeout: cfg.NetworkTimeout, WriteTimeout: cfg.NetworkTimeout,
 		}
 	}

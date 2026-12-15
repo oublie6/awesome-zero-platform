@@ -247,7 +247,7 @@ jobs:
           bash scripts/ci-kafka-tls.sh
           docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml up -d --wait --wait-timeout 360
           docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:19092 --alter --add-config 'SCRAM-SHA-256=[password=pc-ci-only-password],SCRAM-SHA-512=[password=pc-ci-only-password]' --entity-type users --entity-name pc
-          docker compose -f deploy/integration-external/compose.yml exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic pc-external-test --partitions 1 --replication-factor 1
+          docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic pc-external-test --partitions 1 --replication-factor 1
       - name: Real PostgreSQL, Kafka and Nacos integration
         working-directory: server
         env:
@@ -257,69 +257,12 @@ jobs:
           PC_KAFKA_SECURE_BROKER: "127.0.0.1:19094"
           PC_KAFKA_CA_FILE: ${{ github.workspace }}/deploy/integration-external/kafka-tls/ca.pem
         run: |
-          go test -count=1 -p 1 -parallel 1 -timeout 10m -run '^TestExternal.*Real ./foundation/database ./foundation/kafka ./foundation/nacos
+          go test -count=1 -p 1 -parallel 1 -timeout 10m -run '^TestExternal.*Real$' ./foundation/database ./foundation/kafka ./foundation/nacos
       - name: Stop disposable services
         if: always()
         run: |
           docker compose -f deploy/integration-external/compose.yml -f deploy/integration-external/compose.kafka-secure.yml down -v --remove-orphans
           rm -rf deploy/integration-external/kafka-tls
-
-  runtime:
-    if: github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration, external_integration, log_integration]
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - name: Production Compose runtime acceptance
-        id: runtime-acceptance
-        run: |
-          set +e
-          bash scripts/ci-runtime-acceptance.sh > runtime-acceptance.log 2>&1
-          status=$?
-          tail -n 200 runtime-acceptance.log
-          exit $status
-      - name: Upload runtime acceptance failure log
-        if: failure() && steps.runtime-acceptance.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: runtime-acceptance-failure-log
-          path: runtime-acceptance.log
-
-  report:
-    if: always() && github.ref == 'refs/heads/platform-core'
-    needs: [unit, secure_envelope, admin_web, integration, external_integration, log_integration, runtime]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish full verification status
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const results = {
-              unit: '${{ needs.unit.result }}',
-              secureEnvelope: '${{ needs.secure_envelope.result }}',
-              adminWeb: '${{ needs.admin_web.result }}',
-              integration: '${{ needs.integration.result }}',
-              externalIntegration: '${{ needs.external_integration.result }}',
-              logIntegration: '${{ needs.log_integration.result }}',
-              runtime: '${{ needs.runtime.result }}'
-            };
-            const success = Object.values(results).every(result => result === 'success');
-            await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: context.sha,
-              state: success ? 'success' : 'failure',
-              context: 'ci/full',
-              description: success
-                ? 'Go, Admin, MySQL/Redis, PostgreSQL/Kafka/Nacos and runtime passed'
-                : `Verification failed: ${JSON.stringify(results)}`.slice(0, 140),
-              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-            });
- ./foundation/database ./foundation/kafka ./foundation/nacos
-      - name: Stop disposable services
-        if: always()
-        run: docker compose -f deploy/integration-external/compose.yml down -v --remove-orphans
 
   runtime:
     if: github.ref == 'refs/heads/platform-core'

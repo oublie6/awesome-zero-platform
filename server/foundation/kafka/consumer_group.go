@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	errPark = errors.New("Kafka partition parked")
-	errIntake = errors.New("Kafka intake stopped")
+	errPark     = errors.New("Kafka partition parked")
+	errIntake   = errors.New("Kafka intake stopped")
 	errOversize = errors.New("Kafka message exceeds configured limit")
 )
 

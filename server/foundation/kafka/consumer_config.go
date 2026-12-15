@@ -63,8 +63,8 @@ type ConsumerSecurity struct {
 }
 
 var (
-	validTopic = regexp.MustCompile("^[a-zA-Z0-9._-]{1,249}$")
-	validGroup = regexp.MustCompile("^[a-zA-Z0-9._-]{1,249}$")
+	validTopic     = regexp.MustCompile("^[a-zA-Z0-9._-]{1,249}$")
+	validGroup     = regexp.MustCompile("^[a-zA-Z0-9._-]{1,249}$")
 	validSecretEnv = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 )
 
@@ -233,8 +233,8 @@ func (s ConsumerSecurity) build() (*tls.Config, sasl.Mechanism, error) {
 // not set one. Explicit coordinator join/sync deadlines remain authoritative.
 type boundedConn struct {
 	net.Conn
-	timeout time.Duration
-	mu sync.Mutex
+	timeout     time.Duration
+	mu          sync.Mutex
 	read, write time.Time
 }
 
@@ -284,8 +284,8 @@ func (c ConsumerConfig) clients(ctx context.Context) (*kafkago.Dialer, *kafkago.
 	}
 	dial := &net.Dialer{Timeout: c.NetworkTimeout, KeepAlive: 30 * time.Second}
 	dialer := &kafkago.Dialer{
-		Timeout: c.NetworkTimeout,
-		TLS: tlsConfig,
+		Timeout:       c.NetworkTimeout,
+		TLS:           tlsConfig,
 		SASLMechanism: mechanism,
 		DialFunc: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial.DialContext(ctx, network, address)

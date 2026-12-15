@@ -30,7 +30,7 @@ func TestConsumerConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name string
+		name   string
 		change func(*ConsumerConfig)
 	}{
 		{"broker", func(c *ConsumerConfig) { c.Brokers = []string{"bad:0"} }},
@@ -87,9 +87,9 @@ func TestConsumerCommitRetryDoesNotRepeatHandler(t *testing.T) {
 
 func TestConsumerFailureDoesNotConfirm(t *testing.T) {
 	for _, test := range []struct {
-		name string
+		name    string
 		handler Handler
-		want int
+		want    int
 	}{
 		{"retry", func(context.Context, Message) error { return errors.New("private-payload") }, 2},
 		{"permanent", func(context.Context, Message) error { return ErrPermanent }, 1},

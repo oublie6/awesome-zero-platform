@@ -14,9 +14,9 @@ import (
 
 type kafkaFixture struct {
 	broker string
-	topic string
-	dlq string
-	group string
+	topic  string
+	dlq    string
+	group  string
 	client *kafkago.Client
 }
 
