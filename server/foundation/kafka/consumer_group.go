@@ -216,7 +216,7 @@ func (c *Consumer) consumeConnection(active, intake context.Context, g *kafkago.
 		// valid empty message set when the fetch position equals the
 		// high-water mark. Unlike a socket/protocol failure, this has a
 		// valid response and neither consumes nor advances any record.
-		emptyAtEnd := batch.Err() == nil && batch.Watermark() == *next
+		emptyAtEnd := batch.Err() == nil && batch.HighWaterMark() == *next
 		err := c.consumeBatch(active, intake, g, batch, next, handler)
 		if emptyAtEnd && errors.Is(err, kafkago.RequestTimedOut) && batch.Offset() == *next {
 			if closeErr := batch.Close(); closeErr != nil && !errors.Is(closeErr, kafkago.RequestTimedOut) {
