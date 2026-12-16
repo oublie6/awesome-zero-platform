@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	kafkago "github.com/segmentio/kafka-go"
 )
 
@@ -40,7 +43,49 @@ func externalFixture(t *testing.T, partitions int) kafkaFixture {
 	if err != nil || res == nil || res.Errors[f.topic] != nil || res.Errors[f.dlq] != nil {
 		t.Fatal("create disposable topics failed")
 	}
+	// CreateTopics acknowledges creation before every partition leader is
+	// necessarily usable. Probe the actual leader of every source and DLQ
+	// partition before returning the fixture.
+	for partition := 0; partition < partitions; partition++ {
+		conn := f.waitLeader(t, ctx, f.topic, partition)
+		_ = conn.Close()
+	}
+	conn := f.waitLeader(t, ctx, f.dlq, 0)
+	_ = conn.Close()
 	return f
+}
+
+// waitLeader retries only read-only leader discovery and offset probes.
+func (f kafkaFixture) waitLeader(t *testing.T, ctx context.Context, topic string, partition int) *kafkago.Conn {
+	t.Helper()
+	var lastErr error
+	for ctx.Err() == nil {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		conn, err := (&kafkago.Dialer{Timeout: 2 * time.Second}).DialLeader(probe, "tcp", f.broker, topic, partition)
+		if err == nil {
+			deadline, _ := probe.Deadline()
+			_ = conn.SetDeadline(deadline)
+			_, _, err = conn.ReadOffsets()
+			if err == nil && probe.Err() == nil {
+				cancel()
+				return conn
+			}
+			_ = conn.Close()
+		}
+		if err != nil {
+			lastErr = err
+		}
+		cancel()
+		if !waitContext(ctx, 100*time.Millisecond) {
+			break
+		}
+	}
+	var code kafkago.Error
+	if errors.As(lastErr, &code) {
+		t.Fatalf("fixture partition %d leader not ready: Kafka code %d", partition, code)
+	}
+	t.Fatalf("fixture partition %d leader not ready: %T", partition, lastErr)
+	return nil
 }
 
 func (f kafkaFixture) config() ConsumerConfig {
@@ -56,22 +101,41 @@ func (f kafkaFixture) produce(t *testing.T, partition int, values ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	conn, err := (&kafkago.Dialer{Timeout: 5 * time.Second}).DialLeader(ctx, "tcp", f.broker, f.topic, partition)
-	if err != nil {
-		t.Fatal("partition leader unavailable")
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	if err := conn.SetRequiredAcks(int(kafkago.RequireAll)); err != nil {
-		t.Fatal(err)
-	}
 	msgs := make([]kafkago.Message, 0, len(values))
 	for _, value := range values {
 		msgs = append(msgs, kafkago.Message{Key: []byte("key-" + value), Value: []byte(value), Headers: []kafkago.Header{{Key: "source", Value: []byte("fixture")}}})
 	}
-	if _, err := conn.WriteMessages(msgs...); err != nil {
-		t.Fatal("produce fixture failed")
+	for ctx.Err() == nil {
+		conn := f.waitLeader(t, ctx, f.topic, partition)
+		deadline, _ := ctx.Deadline()
+		if limit := time.Now().Add(5 * time.Second); limit.Before(deadline) {
+			deadline = limit
+		}
+		_ = conn.SetDeadline(deadline)
+		if err := conn.SetRequiredAcks(int(kafkago.RequireAll)); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		_, err := conn.WriteMessages(msgs...)
+		_ = conn.Close()
+		if err == nil {
+			return
+		}
+		// Only retry explicit broker rejections known not to append this
+		// batch. A timeout or lost response is ambiguous, so fail instead
+		// of duplicating fixture data and weakening downstream assertions.
+		if errors.Is(err, kafkago.NotLeaderForPartition) || errors.Is(err, kafkago.LeaderNotAvailable) {
+			if waitContext(ctx, 100*time.Millisecond) {
+				continue
+			}
+		}
+		var code kafkago.Error
+		if errors.As(err, &code) {
+			t.Fatalf("produce fixture failed: Kafka code %d", code)
+		}
+		t.Fatalf("produce fixture failed: %T", err)
 	}
+	t.Fatal("produce fixture deadline exceeded")
 }
 
 func (f kafkaFixture) offset(partition int) int64 {
@@ -305,4 +369,120 @@ func TestExternalKafkaConsumerAuthReal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExternalKafkaConsumerIdleReal(t *testing.T) {
+	f := externalFixture(t, 1)
+	cfg := ConsumerConfig{Brokers: []string{f.broker}, Topic: f.topic, Group: f.group}
+	c, err := OpenConsumer(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stopRealConsumer(t, c)
+		c.DetachMetrics()
+	}()
+	reg := prometheus.NewRegistry()
+	if err := c.AttachMetrics(reg, "test", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	var dials atomic.Int32
+	original := c.dialer.DialFunc
+	c.dialer.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		return original(ctx, network, addr)
+	}
+	go func() { _ = c.Run(context.Background(), func(context.Context, Message) error { return nil }) }()
+	eventually(t, "idle consumer ready", 30*time.Second, func() bool { return c.Status().Ready })
+	initial := dials.Load()
+	for i := 0; i < 60; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if !c.Status().Ready {
+			t.Fatal("healthy idle consumer became unready")
+		}
+	}
+	if c.Status().Recovering != 0 || dials.Load() != initial {
+		t.Fatal("healthy idle consumer reconnected")
+	}
+	if count, err := metricCount(reg, "test_kafka_consumer_events_total", "outcome", "fetch_error"); err != nil || count != 0 {
+		t.Fatalf("healthy idle consumer recorded fetch errors: %d, %v", count, err)
+	}
+	f.produce(t, 0, "first")
+	eventually(t, "first message committed after idle", 20*time.Second, func() bool { return f.offset(0) == 1 })
+	stopRealConsumer(t, c)
+}
+
+func metricCount(reg *prometheus.Registry, family, label, value string) (uint64, error) {
+	families, err := reg.Gather()
+	if err != nil {
+		return 0, err
+	}
+	for _, f := range families {
+		if f.GetName() != family {
+			continue
+		}
+		for _, metric := range f.Metric {
+			for _, l := range metric.Label {
+				if l.GetName() == label && l.GetValue() == value {
+					if metric.Counter != nil {
+						return uint64(metric.Counter.GetValue()), nil
+					}
+					if metric.Histogram != nil {
+						return metric.Histogram.GetSampleCount(), nil
+					}
+				}
+			}
+		}
+	}
+	return 0, nil
+}
+
+func TestExternalKafkaConsumerRebalanceMetricsReal(t *testing.T) {
+	f := externalFixture(t, 2)
+	cfg := f.config()
+	c, err := OpenConsumer(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stopRealConsumer(t, c)
+		c.DetachMetrics()
+	}()
+	reg := prometheus.NewRegistry()
+	if err := c.AttachMetrics(reg, "test", "rebalance"); err != nil {
+		t.Fatal(err)
+	}
+	handler := func(context.Context, Message) error { return nil }
+	go func() { _ = c.Run(context.Background(), handler) }()
+	eventually(t, "initial generation ready", 30*time.Second, func() bool {
+		s := c.Status()
+		return s.Ready && s.Assigned == 2
+	})
+	counts := func() (uint64, uint64) {
+		events, err := metricCount(reg, "test_kafka_consumer_events_total", "outcome", "rebalance")
+		if err != nil {
+			t.Fatal(err)
+		}
+		durations, err := metricCount(reg, "test_kafka_consumer_duration_seconds", "stage", "rebalance")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events, durations
+	}
+	if events, durations := counts(); events != 0 || durations != 0 {
+		t.Fatal("initial join counted as rebalance")
+	}
+	b := startRealConsumer(t, cfg, handler)
+	eventually(t, "rebalance observed on second member join", 40*time.Second, func() bool {
+		aStatus, bStatus := c.Status(), b.Status()
+		events, durations := counts()
+		return aStatus.Ready && bStatus.Ready && aStatus.Assigned == 1 && bStatus.Assigned == 1 && events >= 1 && durations >= 1
+	})
+	beforeEvents, beforeDurations := counts()
+	stopRealConsumer(t, b)
+	eventually(t, "rebalance observed on member leave", 40*time.Second, func() bool {
+		s := c.Status()
+		events, durations := counts()
+		return s.Ready && s.Assigned == 2 && events > beforeEvents && durations > beforeDurations
+	})
 }

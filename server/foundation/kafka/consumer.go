@@ -29,6 +29,10 @@ type Handler func(context.Context, Message) error
 // ErrPermanent may be wrapped by a Handler to skip further business attempts.
 var ErrPermanent = errors.New("permanent Kafka handler failure")
 
+// ErrConsumerStoppedBeforeRun distinguishes an owner-requested shutdown
+// before the scheduled Run starts from a genuine Run failure.
+var ErrConsumerStoppedBeforeRun = errors.New("Kafka consumer stopped before run")
+
 type ConsumerState string
 
 const (
@@ -69,13 +73,15 @@ type Consumer struct {
 	slots       chan struct{}
 	commitGate  chan struct{}
 
-	mu       sync.Mutex
-	started  bool
-	stopping bool
-	timer    *time.Timer
-	status   ConsumerStatus
-	runErr   error
-	metrics  *consumerMetrics
+	mu             sync.Mutex
+	started        bool
+	stopping       bool
+	timer          *time.Timer
+	generationCtx  context.Context
+	rebalanceSince time.Time
+	status         ConsumerStatus
+	runErr         error
+	metrics        *consumerMetrics
 }
 
 func OpenConsumer(ctx context.Context, cfg ConsumerConfig) (*Consumer, error) {
@@ -157,9 +163,10 @@ func (c *Consumer) Status() ConsumerStatus {
 	defer c.mu.Unlock()
 	s := c.status
 	freshness := 2*max(5*time.Second, c.cfg.NetworkTimeout) + 2*c.cfg.NetworkTimeout
-	s.Ready = s.State == ConsumerRunning && s.Parked == 0 && s.Recovering == 0 &&
+	generationValid := c.generationCtx != nil && c.generationCtx.Err() == nil && c.force.Err() == nil
+	s.Ready = s.State == ConsumerRunning && generationValid && s.Parked == 0 && s.Recovering == 0 &&
 		!s.LastGroupOK.IsZero() && time.Since(s.LastGroupOK) <= freshness
-	s.LagAvailable = s.State == ConsumerRunning && s.LagAvailable &&
+	s.LagAvailable = s.State == ConsumerRunning && generationValid && s.LagAvailable &&
 		time.Since(s.LagSampledAt) <= freshness
 	return s
 }
@@ -185,7 +192,7 @@ func (c *Consumer) BeginStop() {
 	c.status.State = ConsumerDraining
 	started := c.started
 	if started {
-		c.timer = time.AfterFunc(c.cfg.ShutdownTimeout, c.forceCancel)
+		c.timer = time.AfterFunc(c.cfg.ShutdownTimeout, c.forceStop)
 	}
 	c.stopIntake()
 	c.mu.Unlock()
@@ -205,16 +212,37 @@ func (c *Consumer) Stop(ctx context.Context) error {
 	case <-c.done:
 		return nil
 	case <-ctx.Done():
-		c.forceCancel()
+		c.forceStop()
 		return ctx.Err()
 	}
+}
+
+// forceStop and commit admission share mu. Cancellation never waits for
+// an already admitted SDK call, whose result may still be uncertain.
+func (c *Consumer) forceStop() {
+	c.mu.Lock()
+	c.forceCancel()
+	c.mu.Unlock()
+}
+
+// activeAllowedLocked reads the original generation and force signals, not
+// only their asynchronously canceled descendants. mu must be held.
+func (c *Consumer) activeAllowedLocked(active context.Context) bool {
+	return active.Err() == nil && c.force.Err() == nil &&
+		(c.generationCtx == nil || c.generationCtx.Err() == nil)
+}
+
+func (c *Consumer) activeAllowed(active context.Context) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeAllowedLocked(active)
 }
 
 func (c *Consumer) ShutdownTimeout() time.Duration { return c.cfg.ShutdownTimeout }
 
 func (c *Consumer) finish(err error) {
 	c.stopIntake()
-	c.forceCancel()
+	c.forceStop()
 	if c.writer != nil {
 		_ = c.writer.Close()
 	}
@@ -228,6 +256,7 @@ func (c *Consumer) finish(err error) {
 	if err != nil {
 		c.status.State = ConsumerFailed
 	}
+	c.generationCtx = nil
 	c.status.Assigned = 0
 	c.status.InFlight = 0
 	c.status.Parked = 0
@@ -244,6 +273,10 @@ func (c *Consumer) Run(ctx context.Context, handler Handler) (runErr error) {
 		return errors.New("Kafka consumer handler missing")
 	}
 	c.mu.Lock()
+	if c.stopping && !c.started {
+		c.mu.Unlock()
+		return ErrConsumerStoppedBeforeRun
+	}
 	if c.started || c.stopping || c.status.State != ConsumerCreated {
 		c.mu.Unlock()
 		return errors.New("Kafka consumer already started or closed")

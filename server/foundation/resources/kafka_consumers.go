@@ -51,7 +51,7 @@ func (r *Resources) StartConsumers(ctx context.Context, handlers map[string]kafk
 	for _, name := range names {
 		c, handler := r.consumers[name], handlers[name]
 		go func() {
-			if err := c.Run(ctx, handler); err != nil {
+			if err := c.Run(ctx, handler); err != nil && !errors.Is(err, kafka.ErrConsumerStoppedBeforeRun) {
 				logx.Error("Kafka consumer stopped with an error")
 			}
 		}()

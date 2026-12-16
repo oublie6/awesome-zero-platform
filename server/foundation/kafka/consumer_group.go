@@ -37,10 +37,13 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 	defer stopIntake()
 
 	c.mu.Lock()
-	if c.stopping {
+	if c.stopping || genCtx.Err() != nil {
 		c.mu.Unlock()
 		return
 	}
+	c.generationCtx = genCtx
+	rebalanceSince := c.rebalanceSince
+	c.rebalanceSince = time.Time{}
 	c.status.State = ConsumerRunning
 	c.status.Assigned = len(assignments)
 	c.status.Recovering = len(assignments)
@@ -48,8 +51,12 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 	c.status.LagAvailable = false
 	c.mu.Unlock()
 	c.event("generation")
+	if !rebalanceSince.IsZero() {
+		c.observe("rebalance", time.Since(rebalanceSince))
+	}
 	defer func() {
 		c.mu.Lock()
+		c.generationCtx = nil
 		c.status.Assigned, c.status.Recovering, c.status.Parked = 0, 0, 0
 		c.status.LagAvailable = false
 		c.status.LastGroupOK = time.Time{}
@@ -77,10 +84,17 @@ func (c *Consumer) serveGeneration(genCtx context.Context, g *kafkago.Generation
 	c.mu.Lock()
 	c.status.LastGroupOK = time.Time{}
 	c.status.LagAvailable = false
+	rebalancing := !c.stopping && genCtx.Err() != nil
 	if !c.stopping {
 		c.status.State = ConsumerJoining
+		if rebalancing {
+			c.rebalanceSince = time.Now()
+		}
 	}
 	c.mu.Unlock()
+	if rebalancing {
+		c.event("rebalance")
+	}
 	workers.Wait()
 	<-sampleDone
 }
@@ -198,7 +212,18 @@ func (c *Consumer) consumeConnection(active, intake context.Context, g *kafkago.
 			MinBytes: 1, MaxBytes: c.cfg.FetchMaxBytes,
 			MaxWait: min(500*time.Millisecond, c.cfg.NetworkTimeout/2),
 		})
+		// kafka-go v0.4.47 returns RequestTimedOut from an initially
+		// valid empty message set when the fetch position equals the
+		// high-water mark. Unlike a socket/protocol failure, this has a
+		// valid response and neither consumes nor advances any record.
+		emptyAtEnd := batch.Err() == nil && batch.Watermark() == *next
 		err := c.consumeBatch(active, intake, g, batch, next, handler)
+		if emptyAtEnd && errors.Is(err, kafkago.RequestTimedOut) && batch.Offset() == *next {
+			if closeErr := batch.Close(); closeErr != nil && !errors.Is(closeErr, kafkago.RequestTimedOut) {
+				return closeErr
+			}
+			continue
+		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			// Do not drain an abandoned response after a poison or stop.
 			_ = conn.Close()
@@ -247,7 +272,7 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 	var handlerErr error
 	attempts := 0
 	for attempts < c.cfg.Retry.MaxAttempts {
-		if intake.Err() != nil || active.Err() != nil {
+		if intake.Err() != nil || c.intake.Err() != nil || !c.activeAllowed(active) {
 			return errIntake
 		}
 		select {
@@ -257,7 +282,7 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 		}
 		// Admission linearizes with BeginStop under the same short lock.
 		c.mu.Lock()
-		if c.stopping || intake.Err() != nil || active.Err() != nil {
+		if c.stopping || intake.Err() != nil || !c.activeAllowedLocked(active) {
 			c.mu.Unlock()
 			<-c.slots
 			return errIntake
@@ -272,7 +297,7 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 		c.status.InFlight--
 		c.mu.Unlock()
 		<-c.slots
-		if active.Err() != nil {
+		if !c.activeAllowed(active) {
 			return errIntake
 		}
 		if handlerErr == nil {
@@ -280,7 +305,7 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 			break
 		}
 		c.event("handler_error")
-		if intake.Err() != nil {
+		if intake.Err() != nil || c.intake.Err() != nil {
 			return errIntake
 		}
 		if errors.Is(handlerErr, ErrPermanent) || attempts == c.cfg.Retry.MaxAttempts {
@@ -292,13 +317,16 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 		}
 	}
 	if handlerErr != nil {
-		if active.Err() != nil || intake.Err() != nil {
+		if !c.activeAllowed(active) || intake.Err() != nil || c.intake.Err() != nil {
 			return errIntake
 		}
 		if c.writer == nil || c.writeDeadLetter(active, msg, attempts) != nil {
 			return errPark
 		}
 		c.event("dlq")
+		if !c.activeAllowed(active) {
+			return errIntake
+		}
 	}
 	// Retry only the exact same next offset, never rerun a successful handler
 	// in this generation just because the commit response was uncertain.
@@ -308,7 +336,10 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 			return errIntake
 		case c.commitGate <- struct{}{}:
 		}
-		if active.Err() != nil {
+		// The check under mu is the commit admission boundary. A forced
+		// stop closes admission synchronously; an admitted call may still
+		// finish and must retain its actual broker result.
+		if !c.activeAllowed(active) {
 			<-c.commitGate
 			return errIntake
 		}
@@ -324,7 +355,10 @@ func (c *Consumer) processRecord(active, intake context.Context, msg kafkago.Mes
 			return nil
 		}
 		c.event("commit_error")
-		if active.Err() != nil || errors.Is(err, kafkago.IllegalGeneration) || errors.Is(err, kafkago.UnknownMemberId) || errors.Is(err, kafkago.RebalanceInProgress) {
+		if !c.activeAllowed(active) {
+			return errIntake
+		}
+		if errors.Is(err, kafkago.IllegalGeneration) || errors.Is(err, kafkago.UnknownMemberId) || errors.Is(err, kafkago.RebalanceInProgress) {
 			return errPark
 		}
 		if permanentKafka(err) || attempt == c.cfg.Retry.MaxAttempts {

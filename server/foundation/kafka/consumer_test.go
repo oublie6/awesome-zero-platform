@@ -168,12 +168,109 @@ func TestConsumerMetricsAndStopBeforeRun(t *testing.T) {
 	if err := c.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Run(context.Background(), func(context.Context, Message) error { return nil }); err == nil {
-		t.Fatal("closed consumer restarted")
+	if err := c.Run(context.Background(), func(context.Context, Message) error { return nil }); !errors.Is(err, ErrConsumerStoppedBeforeRun) {
+		t.Fatalf("closed consumer did not report owner-requested shutdown: %v", err)
 	}
 	c.DetachMetrics()
 	families, err = reg.Gather()
 	if err != nil || len(families) != 0 {
 		t.Fatal("collector not released")
 	}
+}
+
+func TestConsumerCommitAdmissionUsesOriginalSignals(t *testing.T) {
+	for _, stop := range []string{"force", "generation"} {
+		t.Run(stop, func(t *testing.T) {
+			c := unitConsumer(t)
+			generation, revoke := context.WithCancel(context.Background())
+			defer revoke()
+			c.mu.Lock()
+			c.generationCtx = generation
+			c.mu.Unlock()
+
+			// Deliberately leave the derived contexts live, modeling a
+			// cancellation callback that has not run yet.
+			active, intake := context.Background(), context.Background()
+			invalidate := func() {
+				if stop == "force" {
+					c.forceStop()
+				} else {
+					revoke()
+				}
+			}
+			err := c.processRecord(active, intake, kafkago.Message{}, func(context.Context, Message) error {
+				invalidate()
+				return nil
+			}, func() error {
+				t.Error("commit admitted after original signal invalidated")
+				return nil
+			})
+			if !errors.Is(err, errIntake) || !c.Status().LastSuccess.IsZero() {
+				t.Fatalf("invalid commit boundary: %v", err)
+			}
+		})
+	}
+}
+
+func TestConsumerCommitGateRechecksForce(t *testing.T) {
+	c := unitConsumer(t)
+	c.commitGate <- struct{}{}
+	entered := make(chan struct{})
+	done := make(chan error, 1)
+	commits := 0
+	go func() {
+		done <- c.processRecord(context.Background(), context.Background(), kafkago.Message{}, func(context.Context, Message) error {
+			close(entered)
+			return nil
+		}, func() error {
+			commits++
+			return errors.New("unexpected commit")
+		})
+	}()
+	<-entered
+	c.forceStop()
+	<-c.commitGate
+	if err := <-done; !errors.Is(err, errIntake) || commits != 0 {
+		t.Fatalf("commit gate accepted stopped work: %v", err)
+	}
+}
+
+func TestConsumerCommitRetryStopsOnForce(t *testing.T) {
+	c := unitConsumer(t)
+	commits := 0
+	err := c.processRecord(context.Background(), context.Background(), kafkago.Message{}, func(context.Context, Message) error {
+		return nil
+	}, func() error {
+		commits++
+		c.forceStop()
+		return errors.New("response uncertain")
+	})
+	if commits != 1 || err == nil || !c.Status().LastSuccess.IsZero() {
+		t.Fatalf("commit retry crossed stop boundary: %d, %v", commits, err)
+	}
+}
+
+func TestConsumerReadinessUsesOriginalGeneration(t *testing.T) {
+	c := unitConsumer(t)
+	generation, revoke := context.WithCancel(context.Background())
+	defer revoke()
+	c.mu.Lock()
+	c.generationCtx = generation
+	c.status.State = ConsumerRunning
+	c.status.LastGroupOK = time.Now()
+	c.status.LagAvailable = true
+	c.status.LagSampledAt = time.Now()
+	c.mu.Unlock()
+	if s := c.Status(); !s.Ready || !s.LagAvailable {
+		t.Fatal("valid generation is not ready")
+	}
+	revoke()
+	// The cached status is intentionally unchanged by a supervisor.
+	if s := c.Status(); s.Ready || s.LagAvailable {
+		t.Fatal("revoked generation still advertised as ready")
+	}
+	c.mu.Lock()
+	c.status.State = ConsumerCreated
+	c.generationCtx = nil
+	c.mu.Unlock()
 }

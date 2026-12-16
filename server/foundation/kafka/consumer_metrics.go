@@ -32,7 +32,7 @@ func (c *Consumer) AttachMetrics(reg prometheus.Registerer, namespace, name stri
 			ConstLabels: labels,
 		}, []string{"outcome"}),
 		durations: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: namespace, Name: "kafka_consumer_duration_seconds", Help: "Kafka consumer processing and commit durations.",
+			Namespace: namespace, Name: "kafka_consumer_duration_seconds", Help: "Kafka consumer processing, commit and rebalance durations.",
 			ConstLabels: labels, Buckets: prometheus.DefBuckets,
 		}, []string{"stage"}),
 	}

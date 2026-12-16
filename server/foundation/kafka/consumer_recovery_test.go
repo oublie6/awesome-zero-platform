@@ -158,17 +158,20 @@ func TestExternalKafkaConsumerDrainReal(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := externalFixture(t, 1)
-			f.produce(t, 0, "first")
+			f.produce(t, 0, "first", "second")
 			entered, release := make(chan struct{}), make(chan struct{})
 			var released atomic.Bool
+			var calls atomic.Int32
 			releaseHandler := func() {
 				if released.CompareAndSwap(false, true) {
 					close(release)
 				}
 			}
 			c := startRealConsumer(t, f.config(), func(context.Context, Message) error {
-				close(entered)
-				<-release
+				if calls.Add(1) == 1 {
+					close(entered)
+					<-release
+				}
 				return nil
 			})
 			defer releaseHandler()
@@ -198,6 +201,30 @@ func TestExternalKafkaConsumerDrainReal(t *testing.T) {
 				expected = -1
 			}
 			eventually(t, "broker drain boundary", 10*time.Second, func() bool { return f.offset(0) == expected })
+			if calls.Load() != 1 || (forced && !c.Status().LastSuccess.IsZero()) {
+				t.Fatal("drain dispatched or confirmed work after its boundary")
+			}
+			var first, second atomic.Int32
+			restarted := startRealConsumer(t, f.config(), func(_ context.Context, m Message) error {
+				switch string(m.Value) {
+				case "first":
+					first.Add(1)
+				case "second":
+					second.Add(1)
+				default:
+					return ErrPermanent
+				}
+				return nil
+			})
+			eventually(t, "restart resumes at broker drain boundary", 30*time.Second, func() bool { return f.offset(0) == 2 })
+			stopRealConsumer(t, restarted)
+			wantFirst := int32(0)
+			if forced {
+				wantFirst = 1
+			}
+			if first.Load() != wantFirst || second.Load() != 1 {
+				t.Fatalf("wrong drain replay: first=%d second=%d", first.Load(), second.Load())
+			}
 		})
 	}
 }
